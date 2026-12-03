@@ -23,3 +23,6 @@ coverage/
 *.log
 **/target/
 models/
+
+# Other files to ignore
+reminder.md
