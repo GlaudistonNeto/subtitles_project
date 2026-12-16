@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Subtitle Generator</title>
+    <style>
+        body {
+            font-family: sans-serif;
+            background-color: #f4f4f9;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+        }
+        .container {
+            background: white;
+            padding: 2rem;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            text-align: center;
+        }
+        button {
+            padding: 0.5rem 1rem;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        button:hover {
+            background-color: #0056b3;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Subtitle Generator</h1>
+        <p>Select an audio/video file to start.</p>
+        <input type="file" id="file-input" accept="audio/*,video/*">
+        <button id="generate-btn">Generate Subtitles</button>
+        <div id="status-display" style="margin-top: 1rem; font-weight: bold; color: #007bff;"></div>
+    </div>
+
+    <script>
+        const { invoke } = window.__TAURI__.core;
+
+        const btn = document.getElementById('generate-btn');
+        const input = document.getElementById('file-input');
+        const statusDisplay = document.getElementById('status-display');
+
+        btn.addEventListener('click', async () => {
+            if (input.files.length > 0) {
+                const file = input.files[0];
+                console.log(`Processing: ${file.name}`);
+                
+                statusDisplay.innerText = 'Starting...';
+                btn.disabled = true;
+
+                try {
+                    const response = await invoke('generate_subtitles', { 
+                        filePath: file.path 
+                    });
+                    // Expecting "Job <uuid> started"
+                    const parts = response.split(' ');
+                    if (parts.length > 1) {
+                        const jobId = parts[1];
+                        statusDisplay.innerText = `Job started. ID: ${jobId}`;
+                        pollJobStatus(jobId);
+                    } else {
+                        statusDisplay.innerText = response;
+                    }
+                } catch (error) {
+                    console.error(error);
+                    statusDisplay.innerText = `Error: ${error}`;
+                    btn.disabled = false;
+                }
+            } else {
+                alert('Please select a file first.');
+            }
+        });
+
+        async function pollJobStatus(jobId) {
+            try {
+                const status = await invoke('get_job_status', { jobId: jobId });
+                statusDisplay.innerText = `Status: ${status}`;
+
+                if (status === 'completed') {
+                    statusDisplay.innerText = 'Status: Completed!';
+                    statusDisplay.style.color = 'green';
+                    btn.disabled = false;
+                } else if (status === 'failed') {
+                    statusDisplay.innerText = 'Status: Failed!';
+                    statusDisplay.style.color = 'red';
+                    btn.disabled = false;
+                } else {
+                    // Poll again in 1 second
+                    setTimeout(() => pollJobStatus(jobId), 1000);
+                }
+            } catch (error) {
+                console.error(error);
+                statusDisplay.innerText = `Polling Error: ${error}`;
+                btn.disabled = false;
+            }
+        }
+    </script>
+
+    </script>
+
+</body>
+</html>

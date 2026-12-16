@@ -5,7 +5,11 @@ use whisper_runtime::pipeline::{run_pipeline, PipelineConfig, PipelineOptions};
 use whisper_runtime::server::serve;
 
 #[derive(Debug, Parser)]
-#[command(name = "subtitles", version, about = "Generate English subtitles from speech")]
+#[command(
+    name = "subtitles",
+    version,
+    about = "Generate English subtitles from speech"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -45,7 +49,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 skip_refine: args.skip_refine,
                 output_path: args.output,
                 ollama_model: args.ollama_model.unwrap_or(app_config.ollama_model.clone()),
-                whisper_model: args.whisper_model.unwrap_or(app_config.whisper_model.clone()),
+                whisper_model: args
+                    .whisper_model
+                    .unwrap_or(app_config.whisper_model.clone()),
                 keep_audio: args.keep_audio,
             };
             let config = PipelineConfig {
@@ -68,7 +74,18 @@ mod tests {
 
     #[test]
     fn parses_generate_flags_and_defaults() {
-        let cli = Cli::try_parse_from(["subtitles", "generate", "clip.mp4", "-l", "ja", "--skip-refine", "-o", "custom.srt", "--keep-audio"]).unwrap();
+        let cli = Cli::try_parse_from([
+            "subtitles",
+            "generate",
+            "clip.mp4",
+            "-l",
+            "ja",
+            "--skip-refine",
+            "-o",
+            "custom.srt",
+            "--keep-audio",
+        ])
+        .unwrap();
         match cli.command {
             super::Commands::Generate(args) => {
                 assert_eq!(args.video.to_string_lossy(), "clip.mp4");
@@ -83,6 +100,8 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_languages() {
-        assert!(Cli::try_parse_from(["subtitles", "generate", "clip.mp4", "--language", "fr"]).is_err());
+        assert!(
+            Cli::try_parse_from(["subtitles", "generate", "clip.mp4", "--language", "fr"]).is_err()
+        );
     }
 }

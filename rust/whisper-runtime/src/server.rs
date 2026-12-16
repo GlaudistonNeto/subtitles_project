@@ -2,26 +2,47 @@ use crate::config::AppConfig;
 use crate::pipeline::{run_pipeline, PipelineConfig, PipelineOptions};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, State};
-use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 use tower_http::limit::RequestBodyLimitLayer;
 use uuid::Uuid;
 
-const CSRF_COOKIE: &str = "subtitle_csrf";
-const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "mp4", "mkv", "mov", "webm", "avi", "mp3", "wav", "m4a", "flac", "ogg",
-];
-const RFC5987_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC.remove(b'.').remove(b'-').remove(b'_');
-const HOME_PAGE: &str = include_str!("../resources/home.html");
+pub const HOME_PAGE: &str = r#"
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Subtitle Generator</title>
+    <style>
+        body { font-family: sans-serif; max-width: 800px; margin: 2em auto; padding: 0 1em; }
+        form { border: 1px solid #ccc; padding: 1em; border-radius: 8px; }
+    </style>
+</head>
+<body>
+    <h1>Subtitle Generator</h1>
+    <form action="/subtitles" method="post" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="__CSRF_TOKEN__">
+        <p>Select a file to generate subtitles:</p>
+        <input type="file" name="file" required>
+        <button type="submit">Generate</button>
+    </form>
+</body>
+</html>
+"#;
+
+pub const RFC5987_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC;
+
+use crate::utils::{CSRF_COOKIE, cookie_value, supported_extension, download_stem, bad_request};
 
 #[derive(Clone)]
 struct AppState {
@@ -86,44 +107,6 @@ async fn home() -> Response {
     response
 }
 
-fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(COOKIE)?
-        .to_str()
-        .ok()?
-        .split(';')
-        .filter_map(|cookie| cookie.trim().split_once('='))
-        .find_map(|(key, value)| (key == name).then(|| value.to_owned()))
-}
-
-fn supported_extension(filename: &str) -> Option<String> {
-    let filename = filename.replace('\\', "/");
-    let extension = Path::new(filename.rsplit('/').next()?)
-        .extension()?
-        .to_str()?
-        .to_ascii_lowercase();
-    SUPPORTED_EXTENSIONS
-        .contains(&extension.as_str())
-        .then_some(extension)
-}
-
-fn download_stem(filename: &str) -> String {
-    let filename = filename.replace('\\', "/");
-    let base = filename.rsplit('/').next().unwrap_or_default();
-    Path::new(base)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("subtitle")
-        .chars()
-        .filter(|character| !character.is_control() && *character != '/' && *character != '\\')
-        .collect::<String>()
-        .trim()
-        .to_owned()
-}
-
-fn bad_request(message: &'static str) -> Response {
-    (StatusCode::BAD_REQUEST, message).into_response()
-}
 
 async fn subtitles(
     State(state): State<AppState>,
@@ -214,8 +197,8 @@ async fn subtitles(
                     return bad_request("Invalid multipart field.");
                 }
             }
-        }
-    }
+        }   // end of `match name.as_str()`
+    }       // end of `loop`
 
     let Some(cookie) = cookie_value(&headers, CSRF_COOKIE) else {
         return bad_request("Invalid CSRF token.");
