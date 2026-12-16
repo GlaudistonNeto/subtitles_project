@@ -11,7 +11,10 @@ pub mod audio;
 pub mod models;
 pub mod pipeline;
 pub mod config;
+pub mod utils;
 pub mod server;
+
+pub use pipeline::{PipelineConfig, PipelineOptions, run_pipeline};
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 

@@ -1,0 +1,28 @@
+{
+  "identifier": "com.subtitle.generator",
+  "build": {
+    "beforeBuildCommand": "npm install",
+    "beforeDevCommand": "npm run dev",
+    "frontendDist": "../frontend"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Subtitle Generator",
+        "width": 800,
+        "height": 600
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+
+}
