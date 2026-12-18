@@ -114,20 +114,24 @@ where
 pub fn refine_segments(
     segments: &[Segment],
     source_language: &str,
-    model: &str,
-    host: &str,
+    openrouter: &crate::openrouter::OpenRouterConfig,
+    _config: &crate::config::AppConfig,
 ) -> Vec<Segment> {
+
     let client = match Client::builder().timeout(OLLAMA_TIMEOUT).build() {
         Ok(client) => client,
         Err(error) => {
-            eprintln!("Could not create Ollama client; keeping original text. {error}");
+            eprintln!("Could not create OpenRouter client; keeping original text. {error}");
             return segments.to_vec();
         }
     };
-    let url = format!("{}/api/chat", host.trim_end_matches('/'));
-    refine_with(segments, source_language, model, |body| {
+    let url = format!("{}/chat/completions", openrouter.base_url.trim_end_matches('/'));
+    refine_with(segments, source_language, &openrouter.model, |body| {
         let response = client
             .post(&url)
+            .bearer_auth(&openrouter.api_key)
+            .header("HTTP-Referer", &openrouter.app_url)
+            .header("X-Title", &openrouter.app_title)
             .json(body)
             .send()
             .map_err(|error| error.to_string())?;
@@ -135,7 +139,7 @@ pub fn refine_segments(
         let body = response.json::<Value>().map_err(|_| "invalid JSON".to_owned());
         Ok(JsonResponse {
             status,
-            body: body.map_err(|_| ()) ,
+            body: body.map_err(|_| ()),
         })
     })
 }

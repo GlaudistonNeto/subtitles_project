@@ -13,8 +13,13 @@ pub mod pipeline;
 pub mod config;
 pub mod utils;
 pub mod server;
+pub mod openrouter;
+pub use openrouter::OpenRouterConfig;
+pub mod settings;
 
 pub use pipeline::{PipelineConfig, PipelineOptions, run_pipeline};
+pub use config::AppConfig;
+pub use settings::Settings;
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 

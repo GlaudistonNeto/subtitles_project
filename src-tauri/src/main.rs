@@ -1,3 +1,3 @@
 fn main() {
-    lib::run();
+    subtitles_app::run();
 }

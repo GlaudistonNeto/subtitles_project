@@ -42,14 +42,55 @@
         <input type="file" id="file-input" accept="audio/*,video/*">
         <button id="generate-btn">Generate Subtitles</button>
         <div id="status-display" style="margin-top: 1rem; font-weight: bold; color: #007bff;"></div>
-    </div>
 
-    <script>
+        <div class="settings">
+            <h2>Settings</h2>
+            <div class="input-group">
+                <label for="api-key">OpenRouter API Key</label>
+                <input type="password" id="api-key" placeholder="Enter your OpenRouter key">
+                <button id="save-key-btn" style="margin-top: 0.5rem;">Save Key</button>
+            </div>
+            <div id="key-status" style="font-size: 0.8rem; margin-bottom: 1rem;"></div>
+        </div>
         const { invoke } = window.__TAURI__.core;
 
         const btn = document.getElementById('generate-btn');
         const input = document.getElementById('file-input');
         const statusDisplay = document.getElementById('status-display');
+        const apiKeyInput = document.getElementById('api-key');
+        const saveKeyBtn = document.getElementById('save-key-btn');
+        const keyStatus = document.getElementById('key-status');
+
+        // Check if key exists on load
+        async function checkApiKey() {
+            try {
+                const isSet = await invoke('get_openrouter_status');
+                if (isSet) {
+                    keyStatus.innerText = 'Key is configured.';
+                    keyStatus.style.color = 'green';
+                } else {
+                    keyStatus.innerText = 'No key configured.';
+                    keyStatus.style.color = 'orange';
+                }
+            } catch (e) {
+                console.error(e);
+            }
+        }
+
+        checkApiKey();
+
+        saveKeyBtn.addEventListener('click', async () => {
+            const key = apiKeyInput.value;
+            try {
+                await invoke('set_openrouter_key', { key: key });
+                keyStatus.innerText = 'Key saved successfully!';
+                keyStatus.style.color = 'green';
+                apiKeyInput.value = '';
+            } catch (e) {
+                keyStatus.innerText = `Error: ${e}`;
+                keyStatus.style.color = 'red';
+            }
+        });
 
         btn.addEventListener('click', async () => {
             if (input.files.length > 0) {
@@ -98,6 +139,13 @@
                 } else {
                     // Poll again in 1 second
                     setTimeout(() => pollJobStatus(jobId), 1000);
+                }
+            } catch (e) {
+                console.error(e);
+                statusDisplay.innerText = 'Error during polling';
+                btn.disabled = false;
+            }
+        }
                 }
             } catch (error) {
                 console.error(error);
