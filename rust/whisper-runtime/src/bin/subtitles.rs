@@ -1,10 +1,12 @@
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 use whisper_runtime::config::AppConfig;
-use whisper_runtime::pipeline::{run_pipeline, PipelineConfig, PipelineOptions};
+use whisper_runtime::pipeline::{run_pipeline, PipelineOptions};
 use whisper_runtime::server::serve;
+use whisper_runtime::openrouter::OpenRouterConfig;
 
 #[derive(Debug, Parser)]
+
 #[command(
     name = "subtitles",
     version,
@@ -31,7 +33,7 @@ struct GenerateArgs {
     #[arg(short, long)]
     output: Option<PathBuf>,
     #[arg(long)]
-    ollama_model: Option<String>,
+    openrouter_model: Option<String>,
     #[arg(long)]
     whisper_model: Option<String>,
     #[arg(long)]
@@ -43,30 +45,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Generate(args) => {
-            let app_config = AppConfig::from_env()?;
+            let app_config = AppConfig::from_env(None)?;
             let options = PipelineOptions {
                 language: args.language,
                 skip_refine: args.skip_refine,
                 output_path: args.output,
-                ollama_model: args.ollama_model.unwrap_or(app_config.ollama_model.clone()),
+                openrouter: OpenRouterConfig {
+                    api_key: app_config.openrouter_api_key.clone(),
+                    base_url: app_config.openrouter_base_url.clone(),
+                    model: args.openrouter_model.unwrap_or(app_config.openrouter_model.clone()),
+                    app_title: app_config.openrouter_app_title.clone(),
+                    app_url: app_config.openrouter_app_url.clone(),
+                },
                 whisper_model: args
                     .whisper_model
                     .unwrap_or(app_config.whisper_model.clone()),
                 keep_audio: args.keep_audio,
             };
-            let config = PipelineConfig {
-                deepl_api_key: app_config.deepl_api_key,
-                ollama_host: app_config.ollama_host,
-                model_root_path: app_config.model_root_path,
-            };
-            let output = run_pipeline(args.video, &options, &config)?;
+            let output = run_pipeline(args.video, &options, &app_config)?;
             println!("SRT generated: {}", output.display());
         }
-        Commands::Serve => serve(AppConfig::from_env()?).await?,
+        Commands::Serve => serve(AppConfig::from_env(None)?).await?,
     }
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::Cli;

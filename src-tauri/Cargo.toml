@@ -20,3 +20,4 @@ reqwest = { version = "0.12", features = ["json"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
 whisper-runtime = { path = "../rust/whisper-runtime" }
 uuid = { version = "1.18.1", features = ["v4"] }
+keyring = "2.1"

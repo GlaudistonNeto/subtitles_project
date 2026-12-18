@@ -1,5 +1,6 @@
 use crate::config::AppConfig;
-use crate::pipeline::{run_pipeline, PipelineConfig, PipelineOptions};
+use crate::pipeline::{run_pipeline, PipelineOptions};
+use crate::openrouter::OpenRouterConfig;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, State};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, SET_COOKIE};
@@ -219,18 +220,20 @@ async fn subtitles(
         language,
         skip_refine,
         output_path: Some(output_path.clone()),
-        ollama_model: state.config.ollama_model.clone(),
+        openrouter: OpenRouterConfig {
+            api_key: state.config.openrouter_api_key.clone(),
+            base_url: state.config.openrouter_base_url.clone(),
+            model: state.config.openrouter_model.clone(),
+            app_title: state.config.openrouter_app_title.clone(),
+            app_url: state.config.openrouter_app_url.clone(),
+        },
         whisper_model: state.config.whisper_model.clone(),
         keep_audio: false,
     };
-    let pipeline_config = PipelineConfig {
-        deepl_api_key: state.config.deepl_api_key.clone(),
-        ollama_host: state.config.ollama_host.clone(),
-        model_root_path: state.config.model_root_path.clone(),
-    };
+
     let input_path = upload.path.clone();
     let generated = match tokio::task::spawn_blocking(move || {
-        run_pipeline(input_path, &options, &pipeline_config)
+        run_pipeline(input_path, &options, &state.config)
     })
     .await
     {

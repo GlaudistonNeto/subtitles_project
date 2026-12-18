@@ -1,9 +1,7 @@
-use std::sync::Arc;
 use tauri::State;
 use uuid::Uuid;
-use whisper_runtime::{run_pipeline, PipelineConfig, PipelineOptions};
+use whisper_runtime::{run_pipeline, PipelineConfig, PipelineOptions, OpenRouterConfig};
 use crate::config::get_config;
-use crate::db::DbManager;
 
 #[tauri::command]
 pub async fn generate_subtitles(
@@ -19,49 +17,92 @@ pub async fn generate_subtitles(
     println!("Received request to generate subtitles for: {} (Job ID: {})", file_path, job_id);
     
     // Spawn the background task
+    let job_id_clone = job_id.clone();
     tokio::spawn(async move {
         // Update status to processing
-        let _ = db.update_job_status(&job_id, "processing");
+        let _ = db.update_job_status(&job_id_clone, "processing");
 
         // Configure the pipeline
         let cfg = get_config();
         let pipeline_config = PipelineConfig {
             deepl_api_key: cfg.deepl_api_key.clone(),
-            ollama_host: cfg.ollama_host.clone(),
+            openrouter: OpenRouterConfig {
+                api_key: cfg.openrouter_api_key.clone(),
+                base_url: cfg.openrouter_base_url.clone(),
+                model: cfg.openrouter_model.clone(),
+                app_title: cfg.openrouter_app_title.clone(),
+                app_url: cfg.openrouter_app_url.clone(),
+            },
             model_root_path: cfg.model_root_path.clone(),
         };
         let options = PipelineOptions {
             language: "en".to_string(),
             skip_refine: false,
             output_path: None,
-            ollama_model: cfg.ollama_model.clone(),
             whisper_model: cfg.whisper_model.clone(),
             keep_audio: false,
+            openrouter: pipeline_config.openrouter.clone(),
         };
 
         // Run the pipeline
-        match run_pipeline(file_path.clone().into(), &options, &pipeline_config) {
-            Ok(path) => {
-                let _ = db.update_job_status(&job_id, "completed");
-                println!("Job {} completed. Output: {:?}", job_id, path);
+        let result = tokio::task::spawn_blocking(move || {
+            run_pipeline(file_path.clone(), &options, &cfg)
+        }).await;
+
+
+        match result {
+            Ok(Ok(path)) => {
+                let _ = db.update_job_status(&job_id_clone, "completed");
+                println!("Job {} completed. Output: {:?}", job_id_clone, path);
             }
-            Err(e) => {
-                let _ = db.update_job_status(&job_id, "failed");
-                eprintln!("Job {} failed: {:?}", job_id, e);
+            Ok(Err(e)) => {
+                let _ = db.update_job_status(&job_id_clone, "failed");
+                eprintln!("Job {} failed: {:?}", job_id_clone, e);
             }
-        }
+            Err(error) => {
+                let _ = db.update_job_status(&job_id_clone, "failed");
+                eprintln!("Job {} worker failed: {:?}", job_id_clone, error);
+            }
+        };
     });
 
     Ok(format!("Job {} started", job_id))
 }
 
+use keyring::Entry;
+
 #[tauri::command]
 pub async fn get_job_status(
     state: State<'_, crate::AppState>,
-    job_id: String,
+    id: String,
 ) -> Result<String, String> {
-    let conn = state.db.conn.lock().unwrap();
-    let mut stmt = conn.prepare("SELECT status FROM jobs WHERE id = ?").unwrap();
-    let status: String = stmt.query_row([job_id], |row| row.get(0)).map_err(|e| e.to_string())?;
-    Ok(status)
+    let db = state.db.clone();
+    match db.get_job_status(&id) {
+        Ok(Some(status)) => Ok(status),
+        Ok(None) => Ok("not_found".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn set_openrouter_key(
+    key: String,
+) -> Result<(), String> {
+    let entry = Entry::new("subtitles_project", "openrouter_key")
+        .map_err(|e| e.to_string())?;
+    
+    entry.set_password(&key).map_err(|e| e.to_string())?;
+    
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_openrouter_status() -> Result<bool, String> {
+    let entry = Entry::new("subtitles_project", "openrouter_key")
+        .map_err(|e| e.to_string())?;
+    
+    match entry.get_password() {
+        Ok(_) => Ok(true),
+        Err(_) => Ok(false),
+    }
 }

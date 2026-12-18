@@ -15,17 +15,18 @@ pub struct PipelineOptions {
     pub language: String,
     pub skip_refine: bool,
     pub output_path: Option<PathBuf>,
-    pub ollama_model: String,
     pub whisper_model: String,
     pub keep_audio: bool,
+    pub openrouter: crate::openrouter::OpenRouterConfig,
 }
 
 #[derive(Clone, Debug)]
 pub struct PipelineConfig {
     pub deepl_api_key: String,
-    pub ollama_host: String,
+    pub openrouter: crate::openrouter::OpenRouterConfig,
     pub model_root_path: PathBuf,
 }
+
 
 pub fn default_output_path(input_path: &Path) -> PathBuf {
     let stem = input_path
@@ -51,7 +52,7 @@ fn renumber(segments: &mut [crate::Segment]) {
 pub fn run_pipeline(
     video_path: impl AsRef<Path>,
     options: &PipelineOptions,
-    config: &PipelineConfig,
+    config: &crate::config::AppConfig,
 ) -> Result<PathBuf> {
     validate_options(options)?;
     let video_path = video_path.as_ref();
@@ -94,8 +95,8 @@ pub fn run_pipeline(
         segments = refine_segments(
             &segments,
             &options.language,
-            &options.ollama_model,
-            &config.ollama_host,
+            &options.openrouter,
+            config,
         );
     }
     segments = translate_segments(&segments, &options.language, &config.deepl_api_key)
@@ -113,6 +114,7 @@ pub fn run_pipeline(
 #[cfg(test)]
 mod tests {
     use super::{default_output_path, validate_options, PipelineOptions};
+    use crate::openrouter::OpenRouterConfig;
     use std::path::Path;
 
     fn options(language: &str) -> PipelineOptions {
@@ -120,7 +122,13 @@ mod tests {
             language: language.to_owned(),
             skip_refine: false,
             output_path: None,
-            ollama_model: "test-model".into(),
+            openrouter: OpenRouterConfig {
+                api_key: "".into(),
+                base_url: "".into(),
+                model: "test-model".into(),
+                app_title: "".into(),
+                app_url: "".into(),
+            },
             whisper_model: "large-v3".into(),
             keep_audio: false,
         }

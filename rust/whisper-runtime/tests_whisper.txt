@@ -1,0 +1,49 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s
+     Running unittests src/lib.rs (target/debug/build/whisper-runtime/4cc5f663f6b4c840/out/whisper_runtime-4cc5f663f6b4c840)
+
+running 28 tests
+test audio::tests::accepts_only_numbered_chunk_wav_names ... ok
+test audio::tests::computes_offsets_from_measured_chunk_durations ... ok
+test models::tests::resolves_supported_model_files_and_large_alias ... ok
+test openrouter::tests::empty_choices_is_an_error ... ok
+test models::tests::validates_the_ggml_magic ... ok
+test openrouter::tests::extracts_message_content ... ok
+test openrouter::tests::missing_key_is_rejected_before_any_request ... ok
+test openrouter::tests::surfaces_api_error_inside_200 ... ok
+test pipeline::tests::derives_english_srt_path_from_input ... ok
+test pipeline::tests::validates_supported_source_languages ... ok
+test segments::tests::preserves_start_times_and_skips_empty_text ... ok
+test segments::tests::splits_long_segments_into_sequential_cues_with_proportional_timestamps ... ok
+test segments::tests::wraps_cjk_at_punctuation_when_possible ... ok
+test segments::tests::wraps_english_at_42_characters_and_keeps_two_lines_per_cue ... ok
+test server::tests::reads_csrf_cookie_from_cookie_header ... ok
+test server::tests::sanitizes_download_name_without_losing_unicode ... ok
+test server::tests::validates_upload_extensions_case_insensitively ... ok
+test services::tests::refinement_keeps_original_text_after_invalid_response ... ok
+test services::tests::refinement_batches_eight_and_carries_only_previous_results ... ok
+test services::tests::translation_errors_do_not_include_the_api_key ... ok
+test services::tests::translation_retries_rate_limits_with_exponential_delays ... ok
+test services::tests::translation_batches_and_preserves_surrounding_context ... ok
+test tests::falls_back_to_cpu_when_cuda_was_not_compiled ... ok
+test tests::decodes_the_same_mono_pcm_format_used_by_ffmpeg ... ok
+test tests::rejects_empty_or_non_finite_samples ... ok
+test tests::converts_whisper_centiseconds_to_milliseconds ... ok
+test tests::keeps_cuda_enabled_when_compiled_and_requested ... ok
+test segments::tests::collapses_repeated_segments_without_losing_timestamps ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/subtitles.rs (target/debug/build/whisper-runtime/61687c771b46ad3a/out/subtitles-61687c771b46ad3a)
+
+running 2 tests
+test tests::rejects_unsupported_languages ... ok
+test tests::parses_generate_flags_and_defaults ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests whisper_runtime
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
