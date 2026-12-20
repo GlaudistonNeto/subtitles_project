@@ -12,7 +12,7 @@ path = "src/lib.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2.0.0", features = ["default"] }
+tauri = { version = "2.13.0", features = ["default"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["full"] }
@@ -21,3 +21,4 @@ rusqlite = { version = "0.31", features = ["bundled"] }
 whisper-runtime = { path = "../rust/whisper-runtime" }
 uuid = { version = "1.18.1", features = ["v4"] }
 keyring = "2.1"
+tauri-plugin-dialog = "2.9.0"

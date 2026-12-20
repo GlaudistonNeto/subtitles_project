@@ -62,7 +62,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     .unwrap_or(app_config.whisper_model.clone()),
                 keep_audio: args.keep_audio,
             };
-            let output = run_pipeline(args.video, &options, &app_config)?;
+            let output = run_pipeline(args.video, &options, &app_config, |status| {
+                eprintln!("[status] {status}");
+            })?;
             println!("SRT generated: {}", output.display());
         }
         Commands::Serve => serve(AppConfig::from_env(None)?).await?,

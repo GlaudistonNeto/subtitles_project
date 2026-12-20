@@ -28,6 +28,9 @@
     "updater": {
       "active": true,
       "uri": "https://update.example.com"
+    },
+    "dialog": {
+      "active": true
     }
   }
 }
