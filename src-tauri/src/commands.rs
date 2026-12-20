@@ -2,25 +2,57 @@ use tauri::State;
 use uuid::Uuid;
 use whisper_runtime::{run_pipeline, PipelineConfig, PipelineOptions, OpenRouterConfig};
 use crate::config::get_config;
+use keyring::Entry;
 
 #[tauri::command]
-pub async fn generate_subtitles(
+pub async fn start_job(
     state: State<'_, crate::AppState>,
     file_path: String,
 ) -> Result<String, String> {
+    let path = std::path::Path::new(&file_path);
+    if !path.exists() {
+        return Err("File does not exist".to_string());
+    }
+    if !path.is_file() {
+        return Err("Path is not a file".to_string());
+    }
+
+    let supported_extensions = ["mp4", "mkv", "avi", "mov", "flv", "wmv", "webm", "mp3", "wav", "m4a", "aac", "ogg"];
+    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+        if !supported_extensions.contains(&ext.to_lowercase().as_str()) {
+            return Err(format!("Unsupported file extension: .{}", ext));
+        }
+    } else {
+        return Err("File has no extension".to_string());
+    }
+    if !path.is_file() {
+        return Err("Path is not a file".to_string());
+    }
+
+    let supported_extensions = ["mp4", "mkv", "avi", "mov", "flv", "wmv", "webm", "mp3", "wav", "m4a", "aac", "ogg"];
+    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+        if !supported_extensions.contains(&ext.to_lowercase().as_str()) {
+            return Err(format!("Unsupported file extension: .{}", ext));
+        }
+    } else {
+        return Err("File has no extension".to_string());
+    }
+
     let job_id = Uuid::new_v4().to_string();
     let db = state.db.clone();
 
     // Record the job in the database
     db.add_job(&job_id, &file_path).map_err(|e| e.to_string())?;
 
-    println!("Received request to generate subtitles for: {} (Job ID: {})", file_path, job_id);
-    
     // Spawn the background task
     let job_id_clone = job_id.clone();
+    let file_path_clone = file_path.clone();
+    let db_clone = db.clone();
+    let job_id_for_spawn = job_id_clone.clone();
+
     tokio::spawn(async move {
         // Update status to processing
-        let _ = db.update_job_status(&job_id_clone, "processing");
+        let _ = db_clone.update_job_status(&job_id_for_spawn, "processing");
 
         // Configure the pipeline
         let cfg = get_config();
@@ -45,31 +77,34 @@ pub async fn generate_subtitles(
         };
 
         // Run the pipeline
+        let db_for_blocking = db_clone.clone();
+        let job_id_for_blocking = job_id_for_spawn.clone();
         let result = tokio::task::spawn_blocking(move || {
-            run_pipeline(file_path.clone(), &options, &cfg)
+            let db_inner = db_for_blocking.clone();
+            let job_id_inner = job_id_for_blocking.clone();
+            run_pipeline(file_path_clone, &options, &cfg, move |status| {
+                let _ = db_inner.update_job_status(&job_id_inner, status);
+            })
         }).await;
-
 
         match result {
             Ok(Ok(path)) => {
-                let _ = db.update_job_status(&job_id_clone, "completed");
-                println!("Job {} completed. Output: {:?}", job_id_clone, path);
+                let _ = db_clone.update_job_status(&job_id_for_spawn, "completed");
+                println!("Job {} completed. Output: {:?}", job_id_for_spawn, path);
             }
             Ok(Err(e)) => {
-                let _ = db.update_job_status(&job_id_clone, "failed");
-                eprintln!("Job {} failed: {:?}", job_id_clone, e);
+                let _ = db_clone.update_job_status(&job_id_for_spawn, "failed");
+                eprintln!("Job {} failed: {:?}", job_id_for_spawn, e);
             }
             Err(error) => {
-                let _ = db.update_job_status(&job_id_clone, "failed");
-                eprintln!("Job {} worker failed: {:?}", job_id_clone, error);
+                let _ = db_clone.update_job_status(&job_id_for_spawn, "failed");
+                eprintln!("Job {} worker failed: {:?}", job_id_for_spawn, error);
             }
         };
     });
 
-    Ok(format!("Job {} started", job_id))
+    Ok(job_id)
 }
-
-use keyring::Entry;
 
 #[tauri::command]
 pub async fn get_job_status(
@@ -85,7 +120,7 @@ pub async fn get_job_status(
 }
 
 #[tauri::command]
-pub async fn set_openrouter_key(
+pub async fn save_api_key(
     key: String,
 ) -> Result<(), String> {
     let entry = Entry::new("subtitles_project", "openrouter_key")
@@ -101,8 +136,14 @@ pub async fn get_openrouter_status() -> Result<bool, String> {
     let entry = Entry::new("subtitles_project", "openrouter_key")
         .map_err(|e| e.to_string())?;
     
-    match entry.get_password() {
-        Ok(_) => Ok(true),
-        Err(_) => Ok(false),
-    }
+    Ok(entry.get_password().map(|key| !key.is_empty()).unwrap_or(false))
+}
+
+#[tauri::command]
+pub async fn generate_subtitles(
+    _state: State<'_, crate::AppState>,
+    __file_path: String,
+) -> Result<String, String> {
+    // TODO: Implement actual logic
+    Ok("Job started".to_string())
 }

@@ -53,6 +53,7 @@ pub fn run_pipeline(
     video_path: impl AsRef<Path>,
     options: &PipelineOptions,
     config: &crate::config::AppConfig,
+    status_updater: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<PathBuf> {
     validate_options(options)?;
     let video_path = video_path.as_ref();
@@ -72,6 +73,7 @@ pub fn run_pipeline(
         eprintln!("{warning}");
     }
 
+    status_updater("extracting_audio");
     let mut wav = extract_audio(video_path)?;
     if options.keep_audio {
         wav.preserve();
@@ -89,9 +91,11 @@ pub fn run_pipeline(
     }
     drop(chunks);
 
+    status_updater("transcribing_done");
     renumber(&mut segments);
     segments = collapse_repeats(&segments);
     if !options.skip_refine {
+        status_updater("refining");
         segments = refine_segments(
             &segments,
             &options.language,
@@ -99,8 +103,13 @@ pub fn run_pipeline(
             config,
         );
     }
-    segments = translate_segments(&segments, &options.language, &config.deepl_api_key)
-        .map_err(io::Error::other)?;
+    status_updater("translating");
+    segments = translate_segments(
+        &segments,
+        &options.language,
+        &config.deepl_api_key,
+    ).map_err(io::Error::other)?;
+
     segments.retain(|segment| !segment.text.trim().is_empty());
     renumber(&mut segments);
 

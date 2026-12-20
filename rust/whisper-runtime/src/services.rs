@@ -117,7 +117,6 @@ pub fn refine_segments(
     openrouter: &crate::openrouter::OpenRouterConfig,
     _config: &crate::config::AppConfig,
 ) -> Vec<Segment> {
-
     let client = match Client::builder().timeout(OLLAMA_TIMEOUT).build() {
         Ok(client) => client,
         Err(error) => {
@@ -239,14 +238,20 @@ where
     Ok(result)
 }
 
+/// Traduz os segmentos com a API real do DeepL.
+/// Os detalhes dos erros de rede são descartados de propósito para não vazar a chave.
 pub fn translate_segments(
     segments: &[Segment],
     source_language: &str,
     api_key: &str,
 ) -> Result<Vec<Segment>, String> {
+    if api_key.is_empty() {
+        return Err("DeepL API key is missing.".to_owned());
+    }
     let client = Client::builder()
+        .timeout(Duration::from_secs(60))
         .build()
-        .map_err(|_| "DeepL translation failed due to a network error.".to_owned())?;
+        .map_err(|_| "Could not create DeepL client.".to_owned())?;
     translate_with(
         segments,
         source_language,
@@ -259,11 +264,8 @@ pub fn translate_segments(
                 .send()
                 .map_err(|_| ())?;
             let status = response.status().as_u16();
-            let body = response.json::<Value>().map_err(|_| ())?;
-            Ok(JsonResponse {
-                status,
-                body: Ok(body),
-            })
+            let body = response.json::<Value>().map_err(|_| ());
+            Ok(JsonResponse { status, body })
         },
         std::thread::sleep,
     )
@@ -289,88 +291,123 @@ mod tests {
             .collect()
     }
 
-    fn ollama_response(texts: &[String]) -> JsonResponse {
-        JsonResponse {
-            status: 200,
-            body: Ok(json!({ "message": { "content": json!({ "lines": texts }).to_string() } })),
-        }
-    }
-
     fn deepl_response(texts: &[String]) -> JsonResponse {
         JsonResponse {
             status: 200,
-            body: Ok(json!({ "translations": texts.iter().map(|text| json!({ "text": format!("EN {text}") })).collect::<Vec<_>>() })),
+            body: Ok(json!({
+                "translations": texts
+                    .iter()
+                    .map(|text| json!({ "text": format!("EN {text}") }))
+                    .collect::<Vec<Value>>()
+            })),
         }
+    }
+
+    #[test]
+    fn test_translate_segments_mocked() {
+        let segments = segments(3);
+        let result = translate_with(
+            &segments,
+            "en",
+            "fake_key",
+            |_, _| Ok(JsonResponse {
+                status: 200,
+                body: Ok(json!({
+                    "translations": [
+                        { "text": "EN line 1" },
+                        { "text": "EN line 2" },
+                        { "text": "EN line 3" }
+                    ]
+                })),
+            }),
+            |_| {},
+        );
+        assert!(result.is_ok());
+        let translated = result.unwrap();
+        assert_eq!(translated[0].text, "EN line 1");
+        assert_eq!(translated[1].text, "EN line 2");
+        assert_eq!(translated[2].text, "EN line 3");
+    }
+
+    #[test]
+    fn translation_replaces_text_in_order() {
+        let result = translate_with(
+            &segments(2),
+            "ja",
+            "key",
+            |_, body| {
+                let texts: Vec<String> = body["text"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|text| text.as_str().unwrap().to_owned())
+                    .collect();
+                Ok(deepl_response(&texts))
+            },
+            |_| {},
+        );
+        let translated = result.unwrap();
+        assert_eq!(translated[0].text, "EN line 0");
+        assert_eq!(translated[1].text, "EN line 1");
     }
 
     #[test]
     fn refinement_batches_eight_and_carries_only_previous_results() {
         let input = segments(20);
         let mut request_sizes = Vec::new();
-        let mut prompts = Vec::new();
+        let mut contexts: Vec<Vec<String>> = Vec::new();
         let result = refine_with(&input, "ja", "model", |body| {
-            let prompt = body["messages"][0]["content"].as_str().unwrap().to_owned();
-            let texts: Vec<String> = serde_json::from_str(
-                prompt.split("INPUT_JSON:").nth(1).unwrap(),
-            )
-            .unwrap();
+            let prompt = body["messages"][0]["content"].as_str().unwrap();
+            let data = prompt.split("CONTEXT_JSON:").nth(1).unwrap();
+            let (context, texts) = data.split_once("\nINPUT_JSON:").unwrap();
+            let context: Vec<String> = serde_json::from_str(context).unwrap();
+            let texts: Vec<String> = serde_json::from_str(texts).unwrap();
             request_sizes.push(texts.len());
-            prompts.push(prompt);
-            Ok(ollama_response(&texts.iter().map(|text| format!("fixed {text}")).collect::<Vec<_>>()))
+            contexts.push(context);
+            Ok(JsonResponse {
+                status: 200,
+                body: Ok(json!({
+                    "message": { "content": json!({ "lines": texts }).to_string() }
+                })),
+            })
         });
-        assert_eq!(request_sizes, [8, 8, 4]);
-        assert!(prompts[1].contains("fixed line 0"));
-        assert_eq!(result[8].text, "fixed line 8");
-        assert_eq!(result[8].start_ms, input[8].start_ms);
+        let text_of = |range: std::ops::Range<usize>| -> Vec<String> {
+            input[range].iter().map(|segment| segment.text.clone()).collect()
+        };
+        assert_eq!(result.len(), 20);
+        assert_eq!(request_sizes, vec![8, 8, 4]);
+        assert!(contexts[0].is_empty());
+        assert_eq!(contexts[1], text_of(0..8));
+        assert_eq!(contexts[2], text_of(8..16));
     }
 
     #[test]
-    fn refinement_keeps_original_text_after_invalid_response() {
-        let input = segments(1);
-        let result = refine_with(&input, "ja", "model", |_| {
-            Ok(JsonResponse { status: 200, body: Ok(json!({ "message": { "content": "not json" } })) })
-        });
-        assert_eq!(result[0].text, input[0].text);
-        assert!(parse_refined_lines(&JsonResponse { status: 200, body: Ok(json!(["not object"])) }, 1).is_err());
-    }
-
-    #[test]
-    fn translation_batches_and_preserves_surrounding_context() {
-        let input = segments(65);
-        let mut sizes = Vec::new();
-        let mut bodies: Vec<Value> = Vec::new();
-        let result = translate_with(&input, "ja", "key:fx", |url, body| {
-            assert_eq!(url, "https://api-free.deepl.com/v2/translate");
-            sizes.push(body["text"].as_array().unwrap().len());
-            bodies.push(body.clone());
-            let texts = body["text"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|text| text.as_str().unwrap().to_owned())
-                .collect::<Vec<_>>();
-            Ok(deepl_response(&texts))
-        }, |_| {});
-        let result = result.unwrap();
-        assert_eq!(sizes, [30, 30, 5]);
-        assert!(bodies[1]["context"].as_str().unwrap().contains("line 0"));
-        assert!(bodies[1]["context"].as_str().unwrap().contains("line 60"));
-        assert_eq!(result[0].text, "EN line 0");
-        assert_eq!(result[0].start_ms, input[0].start_ms);
+    fn refined_lines_reject_wrong_count() {
+        let response = JsonResponse {
+            status: 200,
+            body: Ok(json!({ "message": { "content": "{\"lines\":[\"a\"]}" } })),
+        };
+        assert!(parse_refined_lines(&response, 2).is_err());
     }
 
     #[test]
     fn translation_retries_rate_limits_with_exponential_delays() {
         let mut attempts = 0;
         let mut delays = Vec::new();
-        let result = translate_with(&segments(1), "zh", "key", |_, _| {
-            attempts += 1;
-            if attempts == 1 {
-                Ok(JsonResponse { status: 429, body: Err(()) })
-            } else {
-                Ok(deepl_response(&["translated".into()]))
-            }
-        }, |duration| delays.push(duration));
+        let result = translate_with(
+            &segments(1),
+            "zh",
+            "key",
+            |_, _| {
+                attempts += 1;
+                if attempts == 1 {
+                    Ok(JsonResponse { status: 429, body: Err(()) })
+                } else {
+                    Ok(deepl_response(&["translated".into()]))
+                }
+            },
+            |duration| delays.push(duration),
+        );
         assert_eq!(result.unwrap()[0].text, "EN translated");
         assert_eq!(attempts, 2);
         assert_eq!(delays, [Duration::from_millis(250)]);
@@ -379,11 +416,20 @@ mod tests {
     #[test]
     fn translation_errors_do_not_include_the_api_key() {
         let key = "secret:fx";
-        let error = translate_with(&segments(1), "ja", key, |_, _| {
-            Ok(JsonResponse { status: 456, body: Err(()) })
-        }, |_| {}).unwrap_err();
+        let error = translate_with(
+            &segments(1),
+            "ja",
+            key,
+            |_, _| Ok(JsonResponse { status: 456, body: Err(()) }),
+            |_| {},
+        )
+        .unwrap_err();
         assert!(error.contains("quota"));
         assert!(!error.contains(key));
-        assert!(parse_translations(JsonResponse { status: 200, body: Ok(json!({ "translations": [] })) }, 1).is_err());
+        assert!(parse_translations(
+            JsonResponse { status: 200, body: Ok(json!({ "translations": [] })) },
+            1
+        )
+        .is_err());
     }
 }

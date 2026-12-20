@@ -1,7 +1,7 @@
 mod db;
 mod tests;
 mod config;
-mod commands;
+pub mod commands;
 
 use db::DbManager;
 
@@ -20,7 +20,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::generate_subtitles,
             commands::get_job_status,
-            commands::set_openrouter_key,
+            commands::save_api_key,
             commands::get_openrouter_status
         ])
         .run(tauri::generate_context!())

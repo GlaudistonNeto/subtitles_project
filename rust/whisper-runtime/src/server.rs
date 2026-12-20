@@ -1,6 +1,7 @@
 use crate::config::AppConfig;
-use crate::pipeline::{run_pipeline, PipelineOptions};
 use crate::openrouter::OpenRouterConfig;
+use crate::pipeline::{run_pipeline, PipelineOptions};
+use crate::utils::{bad_request, cookie_value, download_stem, supported_extension, CSRF_COOKIE};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, State};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, SET_COOKIE};
@@ -27,14 +28,32 @@ pub const HOME_PAGE: &str = r#"
     <style>
         body { font-family: sans-serif; max-width: 800px; margin: 2em auto; padding: 0 1em; }
         form { border: 1px solid #ccc; padding: 1em; border-radius: 8px; }
+        p { margin: 0.75em 0; }
     </style>
 </head>
 <body>
     <h1>Subtitle Generator</h1>
     <form action="/subtitles" method="post" enctype="multipart/form-data">
-        <input type="hidden" name="csrf_token" value="__CSRF_TOKEN__">
+        <input type="hidden" name="_csrf" value="__CSRF_TOKEN__">
         <p>Select a file to generate subtitles:</p>
-        <input type="file" name="file" required>
+        <p><input type="file" name="video" required></p>
+        <p>
+            <label>Source language:
+                <select name="language">
+                    <option value="auto" selected>Auto-detect</option>
+                    <option value="ja">Japanese</option>
+                    <option value="zh">Chinese</option>
+                    <option value="en">English</option>
+                    <option value="es">Spanish</option>
+                    <option value="pt">Portuguese</option>
+                    <option value="de">German</option>
+                    <option value="ru">Russian</option>
+                </select>
+            </label>
+        </p>
+        <p>
+            <label><input type="checkbox" name="skipRefine" value="on"> Skip refinement</label>
+        </p>
         <button type="submit">Generate</button>
     </form>
 </body>
@@ -43,7 +62,8 @@ pub const HOME_PAGE: &str = r#"
 
 pub const RFC5987_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC;
 
-use crate::utils::{CSRF_COOKIE, cookie_value, supported_extension, download_stem, bad_request};
+const UPLOAD_DIRECTORY: &str = "tmp/uploads";
+const PROCESSING_FAILED: &str = "Subtitle processing failed. Please try again.";
 
 #[derive(Clone)]
 struct AppState {
@@ -73,6 +93,10 @@ impl Drop for TemporaryFiles {
 struct Upload {
     path: PathBuf,
     client_name: String,
+}
+
+fn server_error(message: &'static str) -> Response {
+    (StatusCode::INTERNAL_SERVER_ERROR, message).into_response()
 }
 
 pub async fn serve(config: AppConfig) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -108,7 +132,6 @@ async fn home() -> Response {
     response
 }
 
-
 async fn subtitles(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -119,7 +142,11 @@ async fn subtitles(
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
-        return (StatusCode::SERVICE_UNAVAILABLE, "A subtitle is already being processed. Please try again shortly.").into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "A subtitle is already being processed. Please try again shortly.",
+        )
+            .into_response();
     }
     let _processing = ProcessingGuard(state.processing.clone());
     let max_upload_bytes = state.config.max_upload_mb.saturating_mul(1024 * 1024) as u64;
@@ -147,15 +174,17 @@ async fn subtitles(
                 let Some(extension) = supported_extension(&client_name) else {
                     return bad_request("Unsupported file extension.");
                 };
-                let directory = PathBuf::from("tmp/uploads");
+                let directory = PathBuf::from(UPLOAD_DIRECTORY);
                 if tokio::fs::create_dir_all(&directory).await.is_err() {
-                    return (StatusCode::INTERNAL_SERVER_ERROR, "Could not store upload.").into_response();
+                    return server_error("Could not store upload.");
                 }
                 let path = directory.join(format!("{}.{}", Uuid::new_v4(), extension.to_ascii_lowercase()));
                 let mut file = match tokio::fs::File::create(&path).await {
                     Ok(file) => file,
-                    Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Could not store upload.").into_response(),
+                    Err(_) => return server_error("Could not store upload."),
                 };
+                // Registrado antes de gravar, para que um upload interrompido também seja apagado.
+                temporary_files.0.push(path.clone());
                 let mut size = 0_u64;
                 let mut field = field;
                 loop {
@@ -166,17 +195,20 @@ async fn subtitles(
                     };
                     size = size.saturating_add(chunk.len() as u64);
                     if size > max_upload_bytes {
-                        return (StatusCode::PAYLOAD_TOO_LARGE, "Uploaded file exceeds the configured size limit.").into_response();
+                        return (
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "Uploaded file exceeds the configured size limit.",
+                        )
+                            .into_response();
                     }
                     if file.write_all(&chunk).await.is_err() {
-                        return (StatusCode::INTERNAL_SERVER_ERROR, "Could not store upload.").into_response();
+                        return server_error("Could not store upload.");
                     }
                 }
                 if file.flush().await.is_err() {
-                    return (StatusCode::INTERNAL_SERVER_ERROR, "Could not store upload.").into_response();
+                    return server_error("Could not store upload.");
                 }
                 drop(file);
-                temporary_files.0.push(path.clone());
                 upload = Some(Upload { path, client_name });
             }
             "_csrf" => match field.text().await {
@@ -198,8 +230,8 @@ async fn subtitles(
                     return bad_request("Invalid multipart field.");
                 }
             }
-        }   // end of `match name.as_str()`
-    }       // end of `loop`
+        }
+    }
 
     let Some(cookie) = cookie_value(&headers, CSRF_COOKIE) else {
         return bad_request("Invalid CSRF token.");
@@ -207,19 +239,19 @@ async fn subtitles(
     if csrf.as_deref() != Some(cookie.as_str()) {
         return bad_request("Invalid CSRF token.");
     }
-    if !matches!(language.as_str(), "ja" | "zh" | "pt" | "de" | "es" | "ru" | "auto") {
+    if !matches!(language.as_str(), "ja" | "zh" | "en" | "es" | "pt" | "de" | "ru" | "auto") {
         return bad_request("Invalid language.");
     }
     let Some(upload) = upload else {
         return bad_request("The video field is required.");
     };
 
-    let output_path = PathBuf::from("tmp/uploads").join(format!("{}.srt", Uuid::new_v4()));
+    let output_path = PathBuf::from(UPLOAD_DIRECTORY).join(format!("{}.srt", Uuid::new_v4()));
     temporary_files.0.push(output_path.clone());
     let options = PipelineOptions {
         language,
         skip_refine,
-        output_path: Some(output_path.clone()),
+        output_path: Some(output_path),
         openrouter: OpenRouterConfig {
             api_key: state.config.openrouter_api_key.clone(),
             base_url: state.config.openrouter_base_url.clone(),
@@ -232,33 +264,37 @@ async fn subtitles(
     };
 
     let input_path = upload.path.clone();
+    let config = state.config.clone();
     let generated = match tokio::task::spawn_blocking(move || {
-        run_pipeline(input_path, &options, &state.config)
+        run_pipeline(input_path, &options, &config, |_| {})
     })
     .await
     {
         Ok(Ok(path)) => path,
         Ok(Err(error)) => {
             eprintln!("Subtitle generation failed: {error}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "Subtitle processing failed. Please try again.").into_response();
+            return server_error(PROCESSING_FAILED);
         }
         Err(error) => {
             eprintln!("Subtitle worker failed: {error}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "Subtitle processing failed. Please try again.").into_response();
+            return server_error(PROCESSING_FAILED);
         }
     };
     let body = match tokio::fs::read(generated).await {
         Ok(body) => body,
-        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Subtitle processing failed. Please try again.").into_response(),
+        Err(_) => return server_error(PROCESSING_FAILED),
     };
     let stem = download_stem(&upload.client_name);
     let filename = format!("{stem}.en.srt");
     let encoded = utf8_percent_encode(&filename, RFC5987_ENCODE_SET);
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = StatusCode::OK;
-    response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/x-subrip; charset=utf-8"));
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/x-subrip; charset=utf-8"),
+    );
     if let Ok(value) = HeaderValue::from_str(&format!(
-        "attachment; filename=\"legenda.en.srt\"; filename*=UTF-8''{encoded}"
+        "attachment; filename=\"subtitles.en.srt\"; filename*=UTF-8''{encoded}"
     )) {
         response.headers_mut().insert(CONTENT_DISPOSITION, value);
     }
@@ -267,7 +303,7 @@ async fn subtitles(
 
 #[cfg(test)]
 mod tests {
-    use super::{cookie_value, download_stem, supported_extension, CSRF_COOKIE};
+    use super::{cookie_value, download_stem, supported_extension, CSRF_COOKIE, HOME_PAGE};
     use axum::http::{header::COOKIE, HeaderMap, HeaderValue};
 
     #[test]
@@ -287,5 +323,14 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(COOKIE, HeaderValue::from_static("other=value; subtitle_csrf=token"));
         assert_eq!(cookie_value(&headers, CSRF_COOKIE).as_deref(), Some("token"));
+    }
+
+    #[test]
+    fn home_page_field_names_match_the_handler() {
+        assert!(HOME_PAGE.contains("name=\"video\""));
+        assert!(HOME_PAGE.contains("name=\"_csrf\""));
+        assert!(HOME_PAGE.contains("name=\"language\""));
+        assert!(HOME_PAGE.contains("name=\"skipRefine\""));
+        assert!(HOME_PAGE.contains("__CSRF_TOKEN__"));
     }
 }
