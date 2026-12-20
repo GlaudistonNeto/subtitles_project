@@ -142,7 +142,7 @@ pub async fn get_openrouter_status() -> Result<bool, String> {
 #[tauri::command]
 pub async fn generate_subtitles(
     _state: State<'_, crate::AppState>,
-    file_path: String,
+    __file_path: String,
 ) -> Result<String, String> {
     // TODO: Implement actual logic
     Ok("Job started".to_string())

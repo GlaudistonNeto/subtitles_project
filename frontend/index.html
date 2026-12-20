@@ -33,7 +33,6 @@
             color: #555;
             margin: 0 0 1.5rem 0;
         }
-        /* --- Button row: Choose File + Generate Subtitles (left aligned) --- */
         .button-row {
             display: flex;
             align-items: center;
@@ -57,21 +56,19 @@
             background-color: #a5c8e8;
             cursor: not-allowed;
         }
-        /* --- Selected file name --- */
         #file-name {
             margin-top: 0.75rem;
             font-size: 0.9rem;
             color: #888;
             word-break: break-all;
         }
-        /* --- Status line --- */
         #status-display {
             margin-top: 1rem;
             font-weight: bold;
             color: #007bff;
             min-height: 1.2em;
+            word-break: break-word;
         }
-        /* --- Settings --- */
         .settings {
             margin-top: 1.75rem;
             border-top: 1px solid #e0e0e0;
@@ -92,6 +89,9 @@
             align-items: center;
             gap: 0.5rem;
             flex-wrap: wrap;
+        }
+        .key-row[hidden] {
+            display: none;
         }
         #api-key {
             flex: 1 1 200px;
@@ -120,10 +120,9 @@
         <h1>Subtitle Generator</h1>
         <p class="subtitle">Select an audio/video file to start.</p>
 
-        <!-- Choose File + Generate Subtitles, side by side, left aligned -->
         <div class="button-row">
-            <button id="choose-btn">Choose File</button>
-            <button id="generate-btn">Generate Subtitles</button>
+            <button id="choose-btn" type="button">Choose File</button>
+            <button id="generate-btn" type="button">Generate Subtitles</button>
         </div>
         <div id="file-name">No file selected</div>
 
@@ -133,9 +132,11 @@
             <h2>Settings</h2>
             <div class="input-group">
                 <label for="api-key">OpenRouter API Key</label>
-                <div class="key-row">
-                    <input type="password" id="api-key" placeholder="Enter your OpenRouter API key">
-                    <button id="save-key-btn">Save Key</button>
+                <div class="key-row" id="key-row">
+                    <input type="password" id="api-key"
+                           placeholder="Enter your OpenRouter API key"
+                           autocomplete="off" spellcheck="false">
+                    <button id="save-key-btn" type="button">Save Key</button>
                 </div>
                 <div id="key-status"></div>
             </div>
@@ -147,289 +148,308 @@
     </div>
 
     <script>
-        const { invoke } = window.__TAURI__.core;
+    (function () {
+        'use strict';
 
-        const chooseBtn      = document.getElementById('choose-btn');
-        const fileName       = document.getElementById('file-name');
-        const generateBtn    = document.getElementById('generate-btn');
-        const statusDisplay  = document.getElementById('status-display');
-        const apiKeyInput    = document.getElementById('api-key');
-        const saveKeyBtn     = document.getElementById('save-key-btn');
-        const keyStatus      = document.getElementById('key-status');
+        /* ==============================================================
+         * 0. Tauri bootstrap
+         * ============================================================== */
 
-        /* ---------- File selection ---------- */
+        const tauri = window.__TAURI__;
 
-        chooseBtn.addEventListener('click', async () => {
+        if (!tauri || !tauri.core || typeof tauri.core.invoke !== 'function') {
+            document.body.innerHTML =
+                '<p style="color:#c00;font-family:sans-serif;padding:2rem">' +
+                'Tauri API is not available. Open this page from inside the Tauri app.' +
+                '</p>';
+            return;
+        }
+
+        const invoke = tauri.core.invoke;
+
+        /* --------------------------------------------------------------
+         * 1. Backend command names
+         *    Change these if your Rust #[tauri::command] functions differ.
+         * -------------------------------------------------------------- */
+
+        const CMD = {
+            keyStatus:  'get_openrouter_status',
+            saveKey:    'save_api_key',        // primary name
+            saveKeyAlt: 'set_openrouter_key',  // fallback name
+            startJob:   'start_job',
+            jobStatus:  'get_job_status'
+        };
+
+        /* Rust `fn get_job_status(id: String)`  -> use 'id'
+           Rust `fn get_job_status(job_id: String)` -> use 'jobId' */
+        const JOB_STATUS_ARG = 'id';
+
+        const POLL_INTERVAL_MS = 1000;
+
+        /* --------------------------------------------------------------
+         * 2. DOM references
+         * -------------------------------------------------------------- */
+
+        const chooseBtn   = document.getElementById('choose-btn');
+        const generateBtn = document.getElementById('generate-btn');
+        const fileNameEl  = document.getElementById('file-name');
+        const statusEl    = document.getElementById('status-display');
+        const apiKeyInput = document.getElementById('api-key');
+        const saveKeyBtn  = document.getElementById('save-key-btn');
+        const keyRow      = document.getElementById('key-row');
+        const keyStatusEl = document.getElementById('key-status');
+
+        /* --------------------------------------------------------------
+         * 3. State + helpers
+         * -------------------------------------------------------------- */
+
+        const STATUS_COLORS = {
+            info:    '#007bff',
+            success: 'green',
+            error:   'red',
+            warning: 'orange'
+        };
+
+        let selectedFilePath = null;
+        let currentJobId     = null;
+        let busy             = false;
+
+        function setStatus(text, kind) {
+            statusEl.textContent = text;
+            statusEl.style.color = STATUS_COLORS[kind] || STATUS_COLORS.info;
+        }
+
+        function setKeyStatus(text, kind) {
+            keyStatusEl.textContent = text;
+            keyStatusEl.style.color = STATUS_COLORS[kind] || STATUS_COLORS.info;
+        }
+
+        function setBusy(value) {
+            busy = value;
+            generateBtn.disabled = value;
+            chooseBtn.disabled   = value;
+        }
+
+        /* Tauri reports a missing command with a message containing
+           "not found" (e.g. `Command foo not found`). */
+        function isUnknownCommand(err) {
+            return /not found|unknown command|no such command/i.test(String(err));
+        }
+
+        /* "Job <uuid> started" | "<uuid>" | { id } | { jobId } | { job_id } */
+        const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+        function extractJobId(response) {
+            if (response === null || response === undefined) return null;
+
+            if (typeof response === 'object') {
+                return response.id || response.jobId || response.job_id || null;
+            }
+
+            const text = String(response).trim();
+            if (!text) return null;
+
+            const tokens = text.split(/\s+/);
+            const uuid = tokens.find(function (t) { return UUID_RE.test(t); });
+            if (uuid) return uuid;
+
+            return tokens.length === 1 ? tokens[0] : null;
+        }
+
+        function readStatusValue(status) {
+            if (status === null || status === undefined) return '';
+            if (typeof status === 'object') {
+                return String(status.status || status.state || '').toLowerCase();
+            }
+            return String(status).trim().toLowerCase();
+        }
+
+        /* --------------------------------------------------------------
+         * 4. File selection
+         * -------------------------------------------------------------- */
+
+        chooseBtn.addEventListener('click', async function () {
+            if (busy) return;
+
+            const dialog = tauri.dialog;
+            if (!dialog || typeof dialog.open !== 'function') {
+                setStatus('File dialog plugin is not available.', 'error');
+                return;
+            }
+
             try {
-                const { path } = await window.__TAURI__.dialog.open({
+                const result = await dialog.open({
                     title: 'Select an audio/video file',
+                    multiple: false,
+                    directory: false,
                     filters: [{
                         name: 'Media Files',
-                        extensions: ['mp4', 'mkv', 'avi', 'mp3', 'wav', 'flac']
+                        extensions: ['mp4', 'mkv', 'avi', 'mov', 'webm', 'mp3', 'wav', 'flac', 'm4a']
                     }]
                 });
 
-                if (path) {
-                    fileName.textContent = path.split(/[\\\/]/).pop();
-                    fileName.style.color = '#333';
-                    window.selectedFilePath = path;
+                /* v2 -> string | null, v1 -> string | string[] | null,
+                   some wrappers -> { path } */
+                let path = null;
+                if (typeof result === 'string') {
+                    path = result;
+                } else if (Array.isArray(result)) {
+                    path = result[0] || null;
+                } else if (result && typeof result === 'object' && result.path) {
+                    path = result.path;
                 }
+
+                if (!path) return; // cancelled
+
+                selectedFilePath = path;
+                fileNameEl.textContent = path.split(/[\\/]/).pop();
+                fileNameEl.style.color = '#333';
+                setStatus('', 'info');
             } catch (e) {
                 console.error(e);
+                setStatus('Could not open the file dialog: ' + e, 'error');
             }
         });
 
-        /* ---------- API key ---------- */
+        /* --------------------------------------------------------------
+         * 5. API key
+         * -------------------------------------------------------------- */
 
-        /* ---------- API key ---------- */
-
-        async function checkApiKey() {
+        async function refreshKeyStatus() {
             try {
-                const isSet = await invoke('get_openrouter_status');
+                const isSet = await invoke(CMD.keyStatus);
+
                 if (isSet) {
-                    keyStatus.textContent = 'Key is configured.';
-                    keyStatus.style.color = 'green';
-                    document.querySelector('.input-group').style.display = 'none';
+                    keyRow.hidden = true;
+                    setKeyStatus('Key is configured.', 'success');
                 } else {
-                    keyStatus.textContent = 'No key configured.';
-                    keyStatus.style.color = 'orange';
-                    document.querySelector('.input-group').style.display = 'block';
+                    keyRow.hidden = false;
+                    setKeyStatus('No key configured.', 'warning');
                 }
             } catch (e) {
                 console.error(e);
-                keyStatus.textContent = `Could not read key status: ${e}`;
-                keyStatus.style.color = 'red';
+                keyRow.hidden = false;
+                setKeyStatus('Could not read key status: ' + e, 'error');
             }
         }
 
-        /* ---------- Generate Subtitles ---------- */
-
-        generateBtn.addEventListener('click', async () => {
-            if (!window.selectedFilePath) {
-                alert('Please choose a file first.');
-                return;
-            }
-
+        async function saveApiKey(key) {
             try {
-                const job_id = await invoke('start_job', {
-                    filePath: window.selectedFilePath
-                });
-
-                if (job_id) {
-                    pollJobStatus(job_id);
-                }
+                return await invoke(CMD.saveKey, { key: key });
             } catch (e) {
-                console.error(e);
-                statusDisplay.textContent = `Error starting job: ${e}`;
-                statusDisplay.style.color = 'red';
+                if (!isUnknownCommand(e)) throw e;
+                return await invoke(CMD.saveKeyAlt, { key: key });
             }
-        });
-
-        async function pollJobStatus(jobId) {
-            const poll = async () => {
-                try {
-                    const status = await invoke('get_job_status', {
-                        id: jobId
-                    });
-
-                    if (status === 'completed') {
-                        statusDisplay.textContent = 'Job completed successfully!';
-                        statusDisplay.style.color = 'green';
-                        generateBtn.disabled = false;
-                    } else if (status === 'failed') {
-                        statusDisplay.textContent = 'Job failed.';
-                        statusDisplay.style.color = 'red';
-                        generateBtn.disabled = false;
-                    } else if (status === 'not_found') {
-                        statusDisplay.textContent = 'Job not found.';
-                        statusDisplay.style.color = 'orange';
-                        generateBtn.disabled = false;
-                    } else {
-                        // Update progress
-                        statusDisplay.textContent = `Status: ${status}`;
-                        statusDisplay.style.color = '#007bff';
-                        
-                        // Poll again in 1 second
-                        setTimeout(poll, 1000);
-                    }
-                } catch (e) {
-                    console.error(e);
-                    statusDisplay.textContent = `Polling error: ${e}`;
-                    statusDisplay.style.color = 'red';
-                    generateBtn.disabled = false;
-                }
-            };
-
-            generateBtn.disabled = true;
-            poll();
-        }
         }
 
-        /* ---------- Generate Subtitles ---------- */
-
-        generateBtn.addEventListener('click', async () => {
-            if (!window.selectedFilePath) {
-                alert('Please choose a file first.');
-                return;
-            }
-
-            try {
-                const job_id = await invoke('start_job', {
-                    filePath: window.selectedFilePath
-                });
-
-                if (job_id) {
-                    pollJobStatus(job_id);
-                }
-            } catch (e) {
-                console.error(e);
-                statusDisplay.textContent = `Error starting job: ${e}`;
-                statusDisplay.style.color = 'red';
-            }
-        });
-
-        async function pollJobStatus(jobId) {
-            const poll = async () => {
-                try {
-                    const status = await invoke('get_job_status', {
-                        id: jobId
-                    });
-
-                    if (status === 'completed') {
-                        statusDisplay.textContent = 'Job completed successfully!';
-                        statusDisplay.style.color = 'green';
-                        generateBtn.disabled = false;
-                    } else if (status === 'failed') {
-                        statusDisplay.textContent = 'Job failed.';
-                        statusDisplay.style.color = 'red';
-                        generateBtn.disabled = false;
-                    } else if (status === 'not_found') {
-                        statusDisplay.textContent = 'Job not found.';
-                        statusDisplay.style.color = 'orange';
-                        generateBtn.disabled = false;
-                    } else {
-                        // Update progress
-                        statusDisplay.textContent = `Status: ${status}`;
-                        statusDisplay.style.color = '#007bff';
-                        
-                        // Poll again in 1 second
-                        setTimeout(poll, 1000);
-                    }
-                } catch (e) {
-                    console.error(e);
-                    statusDisplay.textContent = `Polling error: ${e}`;
-                    statusDisplay.style.color = 'red';
-                    generateBtn.disabled = false;
-                }
-            };
-
-            generateBtn.disabled = true;
-            poll();
-        }
-        
-        }
-
-        checkApiKey();
-
-        saveKeyBtn.addEventListener('click', async () => {
+        saveKeyBtn.addEventListener('click', async function () {
             const key = apiKeyInput.value.trim();
+
             if (!key) {
-                keyStatus.textContent = 'Please enter an API key first.';
-                keyStatus.style.color = 'red';
+                setKeyStatus('Please enter an API key first.', 'error');
                 return;
             }
 
+            saveKeyBtn.disabled = true;
             try {
-                await invoke('set_openrouter_key', { key: key });
-                keyStatus.textContent = 'Key saved successfully!';
-                keyStatus.style.color = 'green';
-                document.querySelector('.input-group').style.display = 'none';
+                await saveApiKey(key);
                 apiKeyInput.value = '';
+                keyRow.hidden = true;
+                setKeyStatus('Key saved successfully!', 'success');
             } catch (e) {
-                keyStatus.textContent = `Error: ${e}`;
-                keyStatus.style.color = 'red';
+                console.error(e);
+                setKeyStatus('Error: ' + e, 'error');
+            } finally {
+                saveKeyBtn.disabled = false;
             }
         });
 
-        // If the user starts typing a new key, bring the Save Key button back.
-        apiKeyInput.addEventListener('input', () => {
-            if (saveKeyBtn.style.display === 'none') {
-                saveKeyBtn.style.display = '';
-            }
-        });
+        /* --------------------------------------------------------------
+         * 6. Subtitle generation
+         * -------------------------------------------------------------- */
 
-        /* ---------- Subtitle generation ---------- */
+        generateBtn.addEventListener('click', async function () {
+            if (busy) return;
 
-        function setBusy(busy) {
-            generateBtn.disabled = busy;
-            chooseBtn.disabled = busy;
-        }
-
-        function extractJobId(response) {
-            if (typeof response !== 'string') return null;
-            // Expected: "Job <uuid> started"
-            const parts = response.trim().split(/\s+/);
-            return parts.length > 1 ? parts[1] : null;
-        }
-
-        generateBtn.addEventListener('click', async () => {
-            if (!window.selectedFilePath) {
-                alert('Please choose a file first.');
+            if (!selectedFilePath) {
+                setStatus('Please select a file first.', 'error');
                 return;
             }
-
-            console.log(`Processing: ${window.selectedFilePath}`);
 
             setBusy(true);
-            statusDisplay.textContent = 'Starting...';
-            statusDisplay.style.color = '#007bff';
+            setStatus('Starting job...', 'info');
 
             try {
-                const response = await invoke('generate_subtitles', {
-                    filePath: window.selectedFilePath
-                });
-
+                const response = await invoke(CMD.startJob, { filePath: selectedFilePath });
                 const jobId = extractJobId(response);
-                if (jobId) {
-                    statusDisplay.textContent = `Job started. ID: ${jobId}`;
-                    pollJobStatus(jobId);
-                } else {
-                    statusDisplay.textContent = response;
+
+                if (!jobId) {
+                    /* Backend returned something informational instead of an id. */
+                    setStatus(String(response || 'Job started.'), 'info');
                     setBusy(false);
+                    return;
                 }
-            } catch (error) {
-                console.error(error);
-                statusDisplay.textContent = `Error: ${error}`;
-                statusDisplay.style.color = 'red';
+
+                currentJobId = jobId;
+                setStatus('Job started (' + jobId + '). Processing...', 'info');
+                pollJobStatus(jobId);
+
+            } catch (e) {
+                console.error(e);
+                setStatus('Error starting job: ' + e, 'error');
                 setBusy(false);
             }
         });
 
         async function pollJobStatus(jobId) {
-            try {
-                const status = await invoke('get_job_status', { jobId: jobId });
+            if (jobId !== currentJobId) return; // a newer job superseded this one
 
-                if (status === 'completed') {
-                    statusDisplay.textContent = 'Status: Completed!';
-                    statusDisplay.style.color = 'green';
-                    setBusy(false);
-                } else if (status === 'failed') {
-                    statusDisplay.textContent = 'Status: Failed!';
-                    statusDisplay.style.color = 'red';
-                    setBusy(false);
-                } else {
-                    statusDisplay.textContent = `Status: ${status}`;
-                    statusDisplay.style.color = '#007bff';
-                    // Poll again in 1 second
-                    setTimeout(() => pollJobStatus(jobId), 1000);
-                }
+            let status;
+            try {
+                const args = {};
+                args[JOB_STATUS_ARG] = jobId;
+                status = await invoke(CMD.jobStatus, args);
             } catch (e) {
                 console.error(e);
-                statusDisplay.textContent = `Polling error: ${e}`;
-                statusDisplay.style.color = 'red';
+                setStatus('Polling error: ' + e, 'error');
+                currentJobId = null;
                 setBusy(false);
+                return;
+            }
+
+            const value = readStatusValue(status);
+
+            if (value === 'completed' || value === 'complete' ||
+                value === 'done' || value === 'success') {
+                setStatus('Status: Completed!', 'success');
+                currentJobId = null;
+                setBusy(false);
+
+            } else if (value === 'failed' || value === 'error' ||
+                       value === 'cancelled' || value === 'canceled') {
+                setStatus('Status: Failed!', 'error');
+                currentJobId = null;
+                setBusy(false);
+
+            } else if (value === 'not_found' || value === 'not found' ||
+                       value === 'missing') {
+                setStatus('Job not found (it may have finished and been cleaned up).', 'warning');
+                currentJobId = null;
+                setBusy(false);
+
+            } else {
+                setStatus('Status: ' + (value || 'queued'), 'info');
+                setTimeout(function () { pollJobStatus(jobId); }, POLL_INTERVAL_MS);
             }
         }
+
+        /* --------------------------------------------------------------
+         * 7. Init
+         * -------------------------------------------------------------- */
+
+        refreshKeyStatus();
+
+    })();
     </script>
 </body>
 </html>
