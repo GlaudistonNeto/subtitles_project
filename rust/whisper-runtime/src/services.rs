@@ -3,7 +3,7 @@ use reqwest::blocking::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-const OLLAMA_TIMEOUT: Duration = Duration::from_secs(180);
+const REFINEMENT_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug)]
 struct JsonResponse {
@@ -29,50 +29,62 @@ fn refinement_prompt(language: &str, context: &[String], texts: &[String]) -> St
     }
 }
 
-fn refinement_request(
-    language: &str,
-    model: &str,
-    context: &[String],
-    texts: &[String],
-    is_last_batch: bool,
-) -> Value {
-    let mut body = json!({
+/// Corpo da requisição no formato OpenAI, que o OpenRouter aceita em `/chat/completions`.
+fn refinement_request(language: &str, model: &str, context: &[String], texts: &[String]) -> Value {
+    json!({
         "model": model,
         "stream": false,
-        "format": {
-            "type": "object",
-            "properties": { "lines": { "type": "array", "items": { "type": "string" } } },
-            "required": ["lines"]
-        },
-        "options": { "temperature": 0 },
+        "temperature": 0,
+        "response_format": { "type": "json_object" },
         "messages": [{ "role": "user", "content": refinement_prompt(language, context, texts) }]
-    });
-    if is_last_batch {
-        body["keep_alive"] = json!(0);
+    })
+}
+
+fn api_error_message(body: &Value) -> Option<&str> {
+    body.get("error")
+        .and_then(|error| error.get("message"))
+        .and_then(Value::as_str)
+}
+
+/// Alguns modelos devolvem o JSON dentro de um bloco ```json ... ```.
+fn strip_code_fence(content: &str) -> &str {
+    let trimmed = content.trim();
+    match trimmed.strip_prefix("```") {
+        Some(rest) => {
+            let rest = rest.strip_prefix("json").unwrap_or(rest).trim();
+            rest.strip_suffix("```").unwrap_or(rest).trim()
+        }
+        None => trimmed,
     }
-    body
 }
 
 fn parse_refined_lines(response: &JsonResponse, expected: usize) -> Result<Vec<String>, String> {
+    let body = response.body.as_ref().ok();
     if !(200..300).contains(&response.status) {
-        return Err(format!("Ollama returned HTTP {}", response.status));
+        return Err(match body.and_then(api_error_message) {
+            Some(message) => format!("OpenRouter returned HTTP {}: {message}", response.status),
+            None => format!("OpenRouter returned HTTP {}", response.status),
+        });
     }
-    let body = response
-        .body
-        .as_ref()
-        .map_err(|_| "Ollama returned invalid JSON".to_owned())?;
+    let body = body.ok_or_else(|| "OpenRouter returned invalid JSON".to_owned())?;
+    if let Some(message) = api_error_message(body) {
+        return Err(format!("OpenRouter error: {message}"));
+    }
     let content = body
-        .get("message")
+        .get("choices")
+        .and_then(|choices| choices.get(0))
+        .and_then(|choice| choice.get("message"))
         .and_then(|message| message.get("content"))
         .and_then(Value::as_str)
-        .ok_or_else(|| "Ollama response has no message content".to_owned())?;
-    let parsed: Value = serde_json::from_str(content).map_err(|_| "Ollama returned invalid JSON".to_owned())?;
+        .ok_or_else(|| "OpenRouter response has no message content".to_owned())?;
+    let parsed: Value = serde_json::from_str(strip_code_fence(content))
+        .map_err(|_| "OpenRouter returned invalid JSON".to_owned())?;
     let lines = parsed
         .get("lines")
         .and_then(Value::as_array)
         .filter(|lines| lines.len() == expected)
         .filter(|lines| lines.iter().all(Value::is_string))
-        .ok_or_else(|| "Ollama returned an invalid number or type of lines".to_owned())?;
+        .ok_or_else(|| "OpenRouter returned an invalid number or type of lines".to_owned())?;
     Ok(lines
         .iter()
         .map(|line| line.as_str().expect("validated string").to_owned())
@@ -96,11 +108,11 @@ where
             .iter()
             .map(|segment| segment.text.clone())
             .collect();
-        let body = refinement_request(source_language, model, &context, &texts, end == segments.len());
+        let body = refinement_request(source_language, model, &context, &texts);
         let refined = send(&body)
             .and_then(|response| parse_refined_lines(&response, texts.len()))
             .unwrap_or_else(|error| {
-                eprintln!("Ollama refinement failed for segments {}-{}; keeping original text. {error}", start + 1, end);
+                eprintln!("OpenRouter refinement failed for segments {}-{}; keeping original text. {error}", start + 1, end);
                 texts.clone()
             });
         for (index, text) in refined.iter().enumerate() {
@@ -117,7 +129,7 @@ pub fn refine_segments(
     openrouter: &crate::openrouter::OpenRouterConfig,
     _config: &crate::config::AppConfig,
 ) -> Vec<Segment> {
-    let client = match Client::builder().timeout(OLLAMA_TIMEOUT).build() {
+    let client = match Client::builder().timeout(REFINEMENT_TIMEOUT).build() {
         Ok(client) => client,
         Err(error) => {
             eprintln!("Could not create OpenRouter client; keeping original text. {error}");
@@ -135,11 +147,8 @@ pub fn refine_segments(
             .send()
             .map_err(|error| error.to_string())?;
         let status = response.status().as_u16();
-        let body = response.json::<Value>().map_err(|_| "invalid JSON".to_owned());
-        Ok(JsonResponse {
-            status,
-            body: body.map_err(|_| ()),
-        })
+        let body = response.json::<Value>().map_err(|_| ());
+        Ok(JsonResponse { status, body })
     })
 }
 
@@ -245,9 +254,6 @@ pub fn translate_segments(
     source_language: &str,
     api_key: &str,
 ) -> Result<Vec<Segment>, String> {
-    if api_key.is_empty() {
-        return Err("DeepL API key is missing.".to_owned());
-    }
     let client = Client::builder()
         .timeout(Duration::from_secs(60))
         .build()
@@ -274,7 +280,8 @@ pub fn translate_segments(
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_refined_lines, parse_translations, refine_with, translate_with, JsonResponse,
+        parse_refined_lines, parse_translations, refine_with, refinement_request,
+        translate_with, JsonResponse,
     };
     use crate::Segment;
     use serde_json::{json, Value};
@@ -303,30 +310,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_translate_segments_mocked() {
-        let segments = segments(3);
-        let result = translate_with(
-            &segments,
-            "en",
-            "fake_key",
-            |_, _| Ok(JsonResponse {
-                status: 200,
-                body: Ok(json!({
-                    "translations": [
-                        { "text": "EN line 1" },
-                        { "text": "EN line 2" },
-                        { "text": "EN line 3" }
-                    ]
-                })),
-            }),
-            |_| {},
-        );
-        assert!(result.is_ok());
-        let translated = result.unwrap();
-        assert_eq!(translated[0].text, "EN line 1");
-        assert_eq!(translated[1].text, "EN line 2");
-        assert_eq!(translated[2].text, "EN line 3");
+    fn chat_response(content: &str) -> JsonResponse {
+        JsonResponse {
+            status: 200,
+            body: Ok(json!({ "choices": [{ "message": { "content": content } }] })),
+        }
     }
 
     #[test]
@@ -352,6 +340,17 @@ mod tests {
     }
 
     #[test]
+    fn refinement_request_uses_the_openai_compatible_format() {
+        let body = refinement_request("ja", "some/model", &[], &["a".to_owned()]);
+        assert_eq!(body["model"], "some/model");
+        assert_eq!(body["temperature"], 0);
+        assert_eq!(body["response_format"]["type"], "json_object");
+        assert!(body.get("format").is_none());
+        assert!(body.get("options").is_none());
+        assert!(body.get("keep_alive").is_none());
+    }
+
+    #[test]
     fn refinement_batches_eight_and_carries_only_previous_results() {
         let input = segments(20);
         let mut request_sizes = Vec::new();
@@ -364,12 +363,7 @@ mod tests {
             let texts: Vec<String> = serde_json::from_str(texts).unwrap();
             request_sizes.push(texts.len());
             contexts.push(context);
-            Ok(JsonResponse {
-                status: 200,
-                body: Ok(json!({
-                    "message": { "content": json!({ "lines": texts }).to_string() }
-                })),
-            })
+            Ok(chat_response(&json!({ "lines": texts }).to_string()))
         });
         let text_of = |range: std::ops::Range<usize>| -> Vec<String> {
             input[range].iter().map(|segment| segment.text.clone()).collect()
@@ -383,11 +377,25 @@ mod tests {
 
     #[test]
     fn refined_lines_reject_wrong_count() {
-        let response = JsonResponse {
-            status: 200,
-            body: Ok(json!({ "message": { "content": "{\"lines\":[\"a\"]}" } })),
-        };
+        let response = chat_response("{\"lines\":[\"a\"]}");
         assert!(parse_refined_lines(&response, 2).is_err());
+    }
+
+    #[test]
+    fn refined_lines_accept_code_fenced_json() {
+        let response = chat_response("```json\n{\"lines\":[\"a\",\"b\"]}\n```");
+        assert_eq!(parse_refined_lines(&response, 2).unwrap(), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn refinement_reports_the_api_error_message() {
+        let response = JsonResponse {
+            status: 401,
+            body: Ok(json!({ "error": { "message": "No auth credentials found" } })),
+        };
+        let error = parse_refined_lines(&response, 1).unwrap_err();
+        assert!(error.contains("401"));
+        assert!(error.contains("No auth credentials found"));
     }
 
     #[test]

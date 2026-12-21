@@ -4,7 +4,7 @@ Projeto **totalmente em Rust** para gerar legendas SRT em inglês a partir de v�
 
 Gera legendas SRT em inglês a partir de vídeos ou áudios falados em japonês, chinês e outros idiomas.
 
-Pipeline: `FFmpeg → Whisper large-v3 (GPU/CUDA ou CPU) → Ollama (corrige erros de reconhecimento) → DeepL (EN-US)` → `.srt`
+Pipeline: `FFmpeg → Whisper large-v3 (GPU/CUDA ou CPU) → OpenRouter (corrige erros de reconhecimento) → DeepL (EN-US)` → `.srt`
 
 ## ✅ Migração Concluída
 
@@ -83,9 +83,9 @@ nano .env  # ou edite conforme necessário
 
 **Opções disponíveis:**
 - `--language`: ja|zh|en|es|pt|de|ru|auto (padrão: auto)
-- `--skip-refine`: pula a etapa de refinement do Ollama (mais rápido, menos preciso)
+- `--skip-refine`: pula a etapa de refinement (OpenRouter) (mais rápido, menos preciso)
 - `--output`: caminho personalizado para o arquivo de saída
-- `--ollama-model`: modelo específico do Ollama
+- `--openrouter-model`: modelo específico do OpenRouter
 - `--whisper-model`: modelo específico do Whisper
 - `--keep-audio`: mantém o arquivo WAV extraído (útil para debug)
 
@@ -98,7 +98,7 @@ nano .env  # ou edite conforme necessário
 ./subtitles generate video.mp4 --language zh --skip-refine
 
 # Idioma automático com modelo customizado
-./subtitles generate video.mp4 --language auto --ollama-model qwen2.5:7b
+./subtitles generate video.mp4 --language auto --openrouter-model qwen2.5:7b
 ```
 
 ### Servidor Web completo:
@@ -130,7 +130,7 @@ cargo build --release --features cuda
 - `audio.rs` - Extração de áudio com FFmpeg
 - `models.rs` - Carregamento e gerenciamento de modelos Whisper
 - `config.rs` - Parsing de configuração do ambiente (.env)
-- `services.rs` - Integração com Ollama para refinement LLM
+- `services.rs` - Integração com OpenRouter (refinement LLM) e DeepL
 - `segments.rs` - Tipos e estrutura de segmentos de transcrição
 - `bin/subtitles.rs` - CLI entry point
 
@@ -139,7 +139,7 @@ cargo build --release --features cuda
 2. **FFmpeg**: Extrai áudio WAV com filtros (highpass, loudnorm)
 3. **Chunking**: Divide áudio em chunks de 60s usando VAD (Silero)
 4. **Whisper**: Transcreve cada chunk para texto com timestamps
-5. **Ollama**: Corrige erros de homófonos e partículas linguísticas
+5. **OpenRouter**: Corrige erros de homófonos e partículas linguísticas
 6. **DeepL**: Traduz do idioma fonte para inglês (EN-US)
 7. **SRT**: Formata saída no formato `.srt`
 
