@@ -19,7 +19,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .invoke_handler(tauri::generate_handler![
-            commands::generate_subtitles,
+            commands::start_job,
             commands::get_job_status,
             commands::save_api_key,
             commands::get_openrouter_status

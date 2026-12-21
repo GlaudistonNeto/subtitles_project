@@ -137,8 +137,8 @@ Examples:
 Options for 'generate':
   --language       Source language (ja, zh, en, es, pt, de, ru, auto)
   --output         Output file path (default: <input>.en.srt)
-  --skip-refine   Skip Ollama refinement step (faster)
-  --ollama-model  Specify Ollama model for refinement
+  --skip-refine   Skip the OpenRouter refinement step (faster)
+  --ollama-model  Specify the OpenRouter model for refinement
   --whisper-model Override Whisper model
   --keep-audio    Keep extracted audio file
 
