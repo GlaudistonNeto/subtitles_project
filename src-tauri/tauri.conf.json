@@ -2,7 +2,6 @@
   "identifier": "com.subtitle.generator",
   "build": {
     "beforeBuildCommand": "npm install",
-    "beforeDevCommand": "npm run dev",
     "frontendDist": "../frontend"
   },
   "app": {
@@ -12,7 +11,8 @@
         "width": 800,
         "height": 600
       }
-    ]
+    ],
+    "withGlobalTauri": true
   },
   "bundle": {
     "active": true,
@@ -23,14 +23,5 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
-  },
-  "plugins": {
-    "updater": {
-      "active": true,
-      "uri": "https://update.example.com"
-    },
-    "dialog": {
-      "active": true
-    }
   }
 }
