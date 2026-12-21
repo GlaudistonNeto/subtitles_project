@@ -16,6 +16,7 @@ pub fn run() {
     let state = AppState { db: db_manager };
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             commands::generate_subtitles,
