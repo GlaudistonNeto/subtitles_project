@@ -1,8 +1,6 @@
 //! Minimal blocking OpenRouter client.
 //!
-//! Drop this file into `whisper-runtime/src/openrouter.rs`, add `pub mod openrouter;`
-//! to `whisper-runtime/src/lib.rs`, and call `openrouter::chat(...)` wherever the
-//! pipeline used to call Ollama.
+//! Used by the refinement step (see `services.rs`).
 //!
 //! It is blocking on purpose: `run_pipeline` is already blocking and is always run
 //! inside `spawn_blocking`, so no async runtime is needed here.

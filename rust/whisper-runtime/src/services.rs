@@ -123,12 +123,26 @@ where
     result
 }
 
+/// Só modelos gratuitos do OpenRouter: sufixo `:free` ou o roteador gratuito `openrouter/free`.
+fn is_free_model(model: &str) -> bool {
+    let model = model.trim();
+    model == "openrouter/free" || model.ends_with(":free")
+}
+
 pub fn refine_segments(
     segments: &[Segment],
     source_language: &str,
     openrouter: &crate::openrouter::OpenRouterConfig,
     _config: &crate::config::AppConfig,
 ) -> Vec<Segment> {
+    if !is_free_model(&openrouter.model) {
+        eprintln!(
+            "OpenRouter model '{}' is not a free model; skipping refinement to avoid charges. \
+             Use 'openrouter/free' or a model whose name ends with ':free'.",
+            openrouter.model
+        );
+        return segments.to_vec();
+    }
     let client = match Client::builder().timeout(REFINEMENT_TIMEOUT).build() {
         Ok(client) => client,
         Err(error) => {
@@ -280,8 +294,8 @@ pub fn translate_segments(
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_refined_lines, parse_translations, refine_with, refinement_request,
-        translate_with, JsonResponse,
+        is_free_model, parse_refined_lines, parse_translations, refine_with,
+        refinement_request, translate_with, JsonResponse,
     };
     use crate::Segment;
     use serde_json::{json, Value};
@@ -396,6 +410,15 @@ mod tests {
         let error = parse_refined_lines(&response, 1).unwrap_err();
         assert!(error.contains("401"));
         assert!(error.contains("No auth credentials found"));
+    }
+
+    #[test]
+    fn only_free_openrouter_models_are_allowed() {
+        assert!(is_free_model("openrouter/free"));
+        assert!(is_free_model("meta-llama/llama-3.3-70b-instruct:free"));
+        assert!(!is_free_model("openai/gpt-4o"));
+        assert!(!is_free_model("openrouter/auto"));
+        assert!(!is_free_model(""));
     }
 
     #[test]
