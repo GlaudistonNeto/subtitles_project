@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 const REFINEMENT_TIMEOUT: Duration = Duration::from_secs(180);
+const REFINEMENT_ATTEMPTS: u32 = 2;
 
 #[derive(Debug)]
 struct JsonResponse {
@@ -58,6 +59,26 @@ fn strip_code_fence(content: &str) -> &str {
     }
 }
 
+/// Aceita JSON puro, JSON dentro de um bloco de código ou JSON cercado por texto solto.
+fn parse_model_json(content: &str) -> Option<Value> {
+    let unfenced = strip_code_fence(content);
+    if let Ok(value) = serde_json::from_str(unfenced) {
+        return Some(value);
+    }
+    let start = unfenced.find('{')?;
+    let end = unfenced.rfind('}')?;
+    serde_json::from_str(unfenced.get(start..=end)?).ok()
+}
+
+/// Primeiros caracteres da resposta, só para diagnóstico no terminal local.
+fn preview(content: &str) -> String {
+    content
+        .chars()
+        .take(80)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 fn parse_refined_lines(response: &JsonResponse, expected: usize) -> Result<Vec<String>, String> {
     let body = response.body.as_ref().ok();
     if !(200..300).contains(&response.status) {
@@ -66,7 +87,7 @@ fn parse_refined_lines(response: &JsonResponse, expected: usize) -> Result<Vec<S
             None => format!("OpenRouter returned HTTP {}", response.status),
         });
     }
-    let body = body.ok_or_else(|| "OpenRouter returned invalid JSON".to_owned())?;
+    let body = body.ok_or_else(|| "OpenRouter HTTP response body was not valid JSON".to_owned())?;
     if let Some(message) = api_error_message(body) {
         return Err(format!("OpenRouter error: {message}"));
     }
@@ -77,14 +98,31 @@ fn parse_refined_lines(response: &JsonResponse, expected: usize) -> Result<Vec<S
         .and_then(|message| message.get("content"))
         .and_then(Value::as_str)
         .ok_or_else(|| "OpenRouter response has no message content".to_owned())?;
-    let parsed: Value = serde_json::from_str(strip_code_fence(content))
-        .map_err(|_| "OpenRouter returned invalid JSON".to_owned())?;
-    let lines = parsed
-        .get("lines")
-        .and_then(Value::as_array)
-        .filter(|lines| lines.len() == expected)
-        .filter(|lines| lines.iter().all(Value::is_string))
-        .ok_or_else(|| "OpenRouter returned an invalid number or type of lines".to_owned())?;
+    let parsed = parse_model_json(content).ok_or_else(|| {
+        format!(
+            "The model's reply was not valid JSON (it starts with: {})",
+            preview(content)
+        )
+    })?;
+    let lines = match parsed.get("lines").and_then(Value::as_array) {
+        None => {
+            let keys = parsed
+                .as_object()
+                .map(|object| object.keys().cloned().collect::<Vec<_>>().join(", "))
+                .unwrap_or_else(|| "not a JSON object".to_owned());
+            return Err(format!("OpenRouter JSON has no 'lines' array (found: {keys})"));
+        }
+        Some(lines) if lines.len() != expected => {
+            return Err(format!(
+                "OpenRouter returned {} lines, expected {expected}",
+                lines.len()
+            ));
+        }
+        Some(lines) if !lines.iter().all(Value::is_string) => {
+            return Err("OpenRouter returned non-string items in 'lines'".to_owned());
+        }
+        Some(lines) => lines,
+    };
     Ok(lines
         .iter()
         .map(|line| line.as_str().expect("validated string").to_owned())
@@ -109,10 +147,22 @@ where
             .map(|segment| segment.text.clone())
             .collect();
         let body = refinement_request(source_language, model, &context, &texts);
-        let refined = send(&body)
-            .and_then(|response| parse_refined_lines(&response, texts.len()))
-            .unwrap_or_else(|error| {
-                eprintln!("OpenRouter refinement failed for segments {}-{}; keeping original text. {error}", start + 1, end);
+        let refined = (1..=REFINEMENT_ATTEMPTS)
+            .find_map(|attempt| {
+                match send(&body).and_then(|response| parse_refined_lines(&response, texts.len())) {
+                    Ok(lines) => Some(lines),
+                    Err(error) => {
+                        eprintln!(
+                            "OpenRouter refinement attempt {attempt}/{REFINEMENT_ATTEMPTS} failed for segments {}-{}: {error}",
+                            start + 1,
+                            end
+                        );
+                        None
+                    }
+                }
+            })
+            .unwrap_or_else(|| {
+                eprintln!("Keeping the original text for segments {}-{}.", start + 1, end);
                 texts.clone()
             });
         for (index, text) in refined.iter().enumerate() {
@@ -393,6 +443,68 @@ mod tests {
     fn refined_lines_reject_wrong_count() {
         let response = chat_response("{\"lines\":[\"a\"]}");
         assert!(parse_refined_lines(&response, 2).is_err());
+    }
+
+    #[test]
+    fn refined_lines_errors_say_what_was_wrong() {
+        let wrong_count = chat_response("{\"lines\":[\"a\"]}");
+        let error = parse_refined_lines(&wrong_count, 2).unwrap_err();
+        assert!(error.contains("1 lines") && error.contains("expected 2"));
+
+        let wrong_key = chat_response("{\"result\":[\"a\",\"b\"]}");
+        let error = parse_refined_lines(&wrong_key, 2).unwrap_err();
+        assert!(error.contains("result"));
+
+        let not_strings = chat_response("{\"lines\":[1,2]}");
+        let error = parse_refined_lines(&not_strings, 2).unwrap_err();
+        assert!(error.contains("non-string"));
+    }
+
+    #[test]
+    fn refinement_retries_once_when_the_first_reply_is_unusable() {
+        let input = segments(2);
+        let mut calls = 0;
+        let result = refine_with(&input, "ja", "model", |body| {
+            calls += 1;
+            if calls == 1 {
+                return Ok(chat_response("sorry, I cannot do that"));
+            }
+            let prompt = body["messages"][0]["content"].as_str().unwrap();
+            let texts: Vec<String> =
+                serde_json::from_str(prompt.split("INPUT_JSON:").nth(1).unwrap()).unwrap();
+            let fixed: Vec<String> = texts.iter().map(|text| format!("fixed {text}")).collect();
+            Ok(chat_response(&json!({ "lines": fixed }).to_string()))
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(result[0].text, "fixed line 0");
+        assert_eq!(result[1].text, "fixed line 1");
+    }
+
+    #[test]
+    fn refinement_keeps_the_original_text_after_all_attempts_fail() {
+        let input = segments(2);
+        let result = refine_with(&input, "ja", "model", |_| Ok(chat_response("not json at all")));
+        assert_eq!(result[0].text, "line 0");
+        assert_eq!(result[1].text, "line 1");
+    }
+
+    #[test]
+    fn refined_lines_accept_json_surrounded_by_text() {
+        let response = chat_response(
+            "Sure! Here is the result: {\"lines\":[\"a\",\"b\"]} Hope this helps.",
+        );
+        assert_eq!(parse_refined_lines(&response, 2).unwrap(), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn invalid_json_errors_show_where_it_failed() {
+        let not_json = chat_response("I cannot comply");
+        let error = parse_refined_lines(&not_json, 1).unwrap_err();
+        assert!(error.contains("not valid JSON") && error.contains("I cannot comply"));
+
+        let broken_body = JsonResponse { status: 200, body: Err(()) };
+        let error = parse_refined_lines(&broken_body, 1).unwrap_err();
+        assert!(error.contains("HTTP response body"));
     }
 
     #[test]
