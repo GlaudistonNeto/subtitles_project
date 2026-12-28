@@ -79,6 +79,7 @@ pub fn run_pipeline(
         wav.preserve();
     }
     let chunks = split_wav(&wav.path, AUDIO_CHUNK_SECONDS)?;
+    status_updater("transcribing");
     let mut segments = Vec::new();
     for (index, chunk) in chunks.chunks.iter().enumerate() {
         eprintln!("Pedaço {}/{}", index + 1, chunks.chunks.len());
