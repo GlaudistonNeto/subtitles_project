@@ -150,7 +150,10 @@ where
         let refined = (1..=REFINEMENT_ATTEMPTS)
             .find_map(|attempt| {
                 match send(&body).and_then(|response| parse_refined_lines(&response, texts.len())) {
-                    Ok(lines) => Some(lines),
+                    Ok(lines) => {
+                        println!("OpenRouter refinement success for segments {}-{}.", start + 1, end);
+                        Some(lines)
+                    },
                     Err(error) => {
                         eprintln!(
                             "OpenRouter refinement attempt {attempt}/{REFINEMENT_ATTEMPTS} failed for segments {}-{}: {error}",
