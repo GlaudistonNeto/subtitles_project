@@ -24,21 +24,9 @@
             box-shadow: 0 4px 6px rgba(0,0,0,0.1);
             width: min(560px, 100%);
         }
-        h1 {
-            margin-top: 0;
-            text-align: center;
-        }
-        .subtitle {
-            text-align: center;
-            color: #555;
-            margin: 0 0 1.5rem 0;
-        }
-        .button-row {
-            display: flex;
-            align-items: center;
-            gap: 0.5rem;
-            flex-wrap: wrap;
-        }
+        h1 { margin-top: 0; text-align: center; }
+        .subtitle { text-align: center; color: #555; margin: 0 0 1.5rem 0; }
+        .button-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
         button {
             padding: 0.5rem 1rem;
             background-color: #007bff;
@@ -49,19 +37,9 @@
             font-size: 1rem;
             white-space: nowrap;
         }
-        button:hover:not(:disabled) {
-            background-color: #0056b3;
-        }
-        button:disabled {
-            background-color: #a5c8e8;
-            cursor: not-allowed;
-        }
-        #file-name {
-            margin-top: 0.75rem;
-            font-size: 0.9rem;
-            color: #888;
-            word-break: break-all;
-        }
+        button:hover:not(:disabled) { background-color: #0056b3; }
+        button:disabled { background-color: #a5c8e8; cursor: not-allowed; }
+        #file-name { margin-top: 0.75rem; font-size: 0.9rem; color: #888; word-break: break-all; }
         #status-display {
             margin-top: 1rem;
             font-weight: bold;
@@ -69,30 +47,20 @@
             min-height: 1.2em;
             word-break: break-word;
         }
-        .settings {
-            margin-top: 1.75rem;
-            border-top: 1px solid #e0e0e0;
-            padding-top: 1rem;
-        }
-        .settings h2 {
-            font-size: 1.1rem;
-            margin: 0 0 0.75rem 0;
-        }
-        .input-group label {
-            display: block;
+        #status-detail {
+            margin-top: 0.35rem;
             font-size: 0.9rem;
-            margin-bottom: 0.35rem;
-            color: #333;
+            color: #555;
+            word-break: break-all;
+            min-height: 0;
+            user-select: all;
         }
-        .key-row {
-            display: flex;
-            align-items: center;
-            gap: 0.5rem;
-            flex-wrap: wrap;
-        }
-        .key-row[hidden] {
-            display: none;
-        }
+        #status-detail:empty { display: none; }
+        .settings { margin-top: 1.75rem; border-top: 1px solid #e0e0e0; padding-top: 1rem; }
+        .settings h2 { font-size: 1.1rem; margin: 0 0 0.75rem 0; }
+        .input-group label { display: block; font-size: 0.9rem; margin-bottom: 0.35rem; color: #333; }
+        .key-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+        .key-row[hidden] { display: none; }
         #api-key {
             flex: 1 1 200px;
             padding: 0.5rem;
@@ -100,19 +68,9 @@
             border-radius: 4px;
             font-size: 1rem;
         }
-        #key-status {
-            font-size: 0.8rem;
-            margin-top: 0.5rem;
-            min-height: 1em;
-        }
-        .hint {
-            margin-top: 1rem;
-            font-size: 0.9rem;
-            color: #666;
-        }
-        .hint a {
-            color: #007bff;
-        }
+        #key-status { font-size: 0.8rem; margin-top: 0.5rem; min-height: 1em; word-break: break-word; }
+        .hint { margin-top: 1rem; font-size: 0.9rem; color: #666; }
+        .hint a { color: #007bff; }
     </style>
 </head>
 <body>
@@ -127,6 +85,7 @@
         <div id="file-name">No file selected</div>
 
         <div id="status-display"></div>
+        <div id="status-detail"></div>
 
         <div class="settings">
             <h2>Settings</h2>
@@ -169,21 +128,17 @@
 
         /* --------------------------------------------------------------
          * 1. Backend command names
-         *    Change these if your Rust #[tauri::command] functions differ.
          * -------------------------------------------------------------- */
 
         const CMD = {
             keyStatus:  'get_openrouter_status',
-            saveKey:    'save_api_key',        // primary name
-            saveKeyAlt: 'set_openrouter_key',  // fallback name
+            saveKey:    'save_api_key',
+            saveKeyAlt: 'set_openrouter_key',
             startJob:   'start_job',
             jobStatus:  'get_job_status'
         };
 
-        /* Rust `fn get_job_status(id: String)`  -> use 'id'
-           Rust `fn get_job_status(job_id: String)` -> use 'jobId' */
         const JOB_STATUS_ARG = 'id';
-
         const POLL_INTERVAL_MS = 1000;
 
         /* --------------------------------------------------------------
@@ -194,6 +149,7 @@
         const generateBtn = document.getElementById('generate-btn');
         const fileNameEl  = document.getElementById('file-name');
         const statusEl    = document.getElementById('status-display');
+        const detailEl    = document.getElementById('status-detail');
         const apiKeyInput = document.getElementById('api-key');
         const saveKeyBtn  = document.getElementById('save-key-btn');
         const keyRow      = document.getElementById('key-row');
@@ -210,6 +166,32 @@
             warning: 'orange'
         };
 
+        /* Human-readable labels for stage values coming from the pipeline.
+           Any value not listed here is prettified automatically
+           (underscores/dashes -> spaces, first letter capitalised). */
+        const STAGE_LABELS = {
+            pending:      'Queued...',
+            queued:       'Queued...',
+            starting:     'Starting...',
+            processing:   'Processing...',
+            extracting:   'Extracting audio...',
+            extracting_audio: 'Extracting audio...',
+            transcribing: 'Transcribing audio...',
+            transcription:'Transcribing audio...',
+            refining:     'Refining transcription with OpenRouter...',
+            refine:       'Refining transcription with OpenRouter...',
+            translating:  'Translating with DeepL...',
+            translation:  'Translating with DeepL...',
+            writing:      'Writing subtitle file...',
+            writing_srt:  'Writing subtitle file...',
+            saving:       'Saving subtitle file...'
+        };
+
+        const COMPLETED_VALUES = ['completed', 'complete', 'done', 'success'];
+        const FAILED_VALUES    = ['failed', 'error', 'cancelled', 'canceled'];
+        const NOSPEECH_VALUES  = ['no_speech', 'no-speech', 'nospeech', 'empty', 'no_audio'];
+        const NOTFOUND_VALUES  = ['not_found', 'not found', 'missing'];
+
         let selectedFilePath = null;
         let currentJobId     = null;
         let busy             = false;
@@ -217,6 +199,15 @@
         function setStatus(text, kind) {
             statusEl.textContent = text;
             statusEl.style.color = STATUS_COLORS[kind] || STATUS_COLORS.info;
+        }
+
+        function setDetail(text, kind) {
+            detailEl.textContent = text || '';
+            if (kind && STATUS_COLORS[kind]) {
+                detailEl.style.color = STATUS_COLORS[kind];
+            } else {
+                detailEl.style.color = '#555';
+            }
         }
 
         function setKeyStatus(text, kind) {
@@ -230,38 +221,58 @@
             chooseBtn.disabled   = value;
         }
 
-        /* Tauri reports a missing command with a message containing
-           "not found" (e.g. `Command foo not found`). */
         function isUnknownCommand(err) {
             return /not found|unknown command|no such command/i.test(String(err));
         }
 
-        /* "Job <uuid> started" | "<uuid>" | { id } | { jobId } | { job_id } */
         const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
         function extractJobId(response) {
             if (response === null || response === undefined) return null;
-
             if (typeof response === 'object') {
                 return response.id || response.jobId || response.job_id || null;
             }
-
             const text = String(response).trim();
             if (!text) return null;
-
             const tokens = text.split(/\s+/);
             const uuid = tokens.find(function (t) { return UUID_RE.test(t); });
             if (uuid) return uuid;
-
             return tokens.length === 1 ? tokens[0] : null;
         }
 
-        function readStatusValue(status) {
-            if (status === null || status === undefined) return '';
-            if (typeof status === 'object') {
-                return String(status.status || status.state || '').toLowerCase();
+        /* Reads the whole response (string OR {status, output_path, error}). */
+        function readJobStatus(response) {
+            const out = { status: '', outputPath: null, error: null };
+            if (response === null || response === undefined) return out;
+
+            if (typeof response === 'object') {
+                out.status = String(response.status || response.state || '')
+                    .trim().toLowerCase();
+                out.outputPath = response.output_path || response.outputPath || null;
+                out.error = response.error || response.error_message || response.errorMessage || null;
+            } else {
+                out.status = String(response).trim().toLowerCase();
             }
-            return String(status).trim().toLowerCase();
+            return out;
+        }
+
+        function prettifyStage(raw) {
+            if (!raw) return 'Queued...';
+            const key = String(raw).toLowerCase().replace(/[-\s]+/g, '_');
+            if (STAGE_LABELS[key]) return STAGE_LABELS[key];
+            return String(raw)
+                .replace(/[_-]+/g, ' ')
+                .replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+        }
+
+        /* Friendly message when the OS keyring is unreachable (8.14). */
+        function friendlyKeyringError(raw) {
+            const s = String(raw || '');
+            if (/zbus|dbus|secret.?service|keyring|NoStorageAccess|PlatformFailure|org\.freedesktop/i.test(s)) {
+                return 'System keyring is not available in this environment. ' +
+                       'Set OPENROUTER_API_KEY in the .env file and restart the app.';
+            }
+            return s;
         }
 
         /* --------------------------------------------------------------
@@ -288,8 +299,6 @@
                     }]
                 });
 
-                /* v2 -> string | null, v1 -> string | string[] | null,
-                   some wrappers -> { path } */
                 let path = null;
                 if (typeof result === 'string') {
                     path = result;
@@ -299,12 +308,13 @@
                     path = result.path;
                 }
 
-                if (!path) return; // cancelled
+                if (!path) return;
 
                 selectedFilePath = path;
                 fileNameEl.textContent = path.split(/[\\/]/).pop();
                 fileNameEl.style.color = '#333';
                 setStatus('', 'info');
+                setDetail('', 'info');
             } catch (e) {
                 console.error(e);
                 setStatus('Could not open the file dialog: ' + e, 'error');
@@ -329,7 +339,7 @@
             } catch (e) {
                 console.error(e);
                 keyRow.hidden = false;
-                setKeyStatus('Could not read key status: ' + e, 'error');
+                setKeyStatus('Could not read key status: ' + friendlyKeyringError(e), 'error');
             }
         }
 
@@ -358,7 +368,7 @@
                 setKeyStatus('Key saved successfully!', 'success');
             } catch (e) {
                 console.error(e);
-                setKeyStatus('Error: ' + e, 'error');
+                setKeyStatus(friendlyKeyringError(e), 'error');
             } finally {
                 saveKeyBtn.disabled = false;
             }
@@ -378,20 +388,20 @@
 
             setBusy(true);
             setStatus('Starting job...', 'info');
+            setDetail('', 'info');
 
             try {
                 const response = await invoke(CMD.startJob, { filePath: selectedFilePath });
                 const jobId = extractJobId(response);
 
                 if (!jobId) {
-                    /* Backend returned something informational instead of an id. */
                     setStatus(String(response || 'Job started.'), 'info');
                     setBusy(false);
                     return;
                 }
 
                 currentJobId = jobId;
-                setStatus('Job started (' + jobId + '). Processing...', 'info');
+                setStatus('Job started. Processing...', 'info');
                 pollJobStatus(jobId);
 
             } catch (e) {
@@ -402,13 +412,13 @@
         });
 
         async function pollJobStatus(jobId) {
-            if (jobId !== currentJobId) return; // a newer job superseded this one
+            if (jobId !== currentJobId) return;
 
-            let status;
+            let response;
             try {
                 const args = {};
                 args[JOB_STATUS_ARG] = jobId;
-                status = await invoke(CMD.jobStatus, args);
+                response = await invoke(CMD.jobStatus, args);
             } catch (e) {
                 console.error(e);
                 setStatus('Polling error: ' + e, 'error');
@@ -417,28 +427,39 @@
                 return;
             }
 
-            const value = readStatusValue(status);
+            const { status, outputPath, error } = readJobStatus(response);
 
-            if (value === 'completed' || value === 'complete' ||
-                value === 'done' || value === 'success') {
+            if (COMPLETED_VALUES.indexOf(status) !== -1) {
                 setStatus('Status: Completed!', 'success');
+                if (outputPath) {
+                    setDetail('Subtitle saved to: ' + outputPath, 'info');
+                } else {
+                    setDetail('', 'info');
+                }
                 currentJobId = null;
                 setBusy(false);
 
-            } else if (value === 'failed' || value === 'error' ||
-                       value === 'cancelled' || value === 'canceled') {
+            } else if (FAILED_VALUES.indexOf(status) !== -1) {
                 setStatus('Status: Failed!', 'error');
+                setDetail(error ? ('Reason: ' + error) : 'No further details.', 'error');
                 currentJobId = null;
                 setBusy(false);
 
-            } else if (value === 'not_found' || value === 'not found' ||
-                       value === 'missing') {
+            } else if (NOSPEECH_VALUES.indexOf(status) !== -1) {
+                setStatus('No speech detected', 'warning');
+                setDetail('The audio did not contain any recognisable speech.', 'warning');
+                currentJobId = null;
+                setBusy(false);
+
+            } else if (NOTFOUND_VALUES.indexOf(status) !== -1) {
                 setStatus('Job not found (it may have finished and been cleaned up).', 'warning');
+                setDetail('', 'warning');
                 currentJobId = null;
                 setBusy(false);
 
             } else {
-                setStatus('Status: ' + (value || 'queued'), 'info');
+                setStatus('Status: ' + prettifyStage(status), 'info');
+                setDetail('', 'info');
                 setTimeout(function () { pollJobStatus(jobId); }, POLL_INTERVAL_MS);
             }
         }

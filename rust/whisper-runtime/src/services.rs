@@ -151,9 +151,13 @@ where
             .find_map(|attempt| {
                 match send(&body).and_then(|response| parse_refined_lines(&response, texts.len())) {
                     Ok(lines) => {
-                        println!("OpenRouter refinement success for segments {}-{}.", start + 1, end);
+                        eprintln!(
+                            "OpenRouter refined segments {}-{} (model: {model}).",
+                            start + 1,
+                            end
+                        );
                         Some(lines)
-                    },
+                    }
                     Err(error) => {
                         eprintln!(
                             "OpenRouter refinement attempt {attempt}/{REFINEMENT_ATTEMPTS} failed for segments {}-{}: {error}",
@@ -325,7 +329,7 @@ pub fn translate_segments(
         .timeout(Duration::from_secs(60))
         .build()
         .map_err(|_| "Could not create DeepL client.".to_owned())?;
-    translate_with(
+    let translated = translate_with(
         segments,
         source_language,
         api_key,
@@ -341,7 +345,9 @@ pub fn translate_segments(
             Ok(JsonResponse { status, body })
         },
         std::thread::sleep,
-    )
+    )?;
+    eprintln!("DeepL translated {} segments.", translated.len());
+    Ok(translated)
 }
 
 #[cfg(test)]
