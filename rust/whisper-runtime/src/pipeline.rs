@@ -95,6 +95,13 @@ pub fn run_pipeline(
     status_updater("transcribing_done");
     renumber(&mut segments);
     segments = collapse_repeats(&segments);
+    if segments.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "No speech was detected in the file",
+        )
+        .into());
+    }
     if !options.skip_refine {
         status_updater("refining");
         segments = refine_segments(

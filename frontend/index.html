@@ -135,7 +135,7 @@
             saveKey:    'save_api_key',
             saveKeyAlt: 'set_openrouter_key',
             startJob:   'start_job',
-            jobStatus:  'get_job_status'
+            jobStatus:  'get_job_details'
         };
 
         const JOB_STATUS_ARG = 'id';
@@ -411,14 +411,24 @@
             }
         });
 
-        async function pollJobStatus(jobId) {
-            if (jobId !== currentJobId) return;
+        const JOB_STAGE_TEXT = {
+            pending: 'Waiting to start...',
+            processing: 'Starting...',
+            extracting_audio: 'Extracting audio...',
+            transcribing: 'Transcribing speech (this can take a while)...',
+            transcribing_done: 'Transcription finished...',
+            refining: 'Refining the text...',
+            translating: 'Translating to English...'
+        };
 
-            let response;
+        async function pollJobStatus(jobId) {
+            if (jobId !== currentJobId) return; // a newer job superseded this one
+
+            let job;
             try {
                 const args = {};
                 args[JOB_STATUS_ARG] = jobId;
-                response = await invoke(CMD.jobStatus, args);
+                job = await invoke(CMD.jobStatus, args);
             } catch (e) {
                 console.error(e);
                 setStatus('Polling error: ' + e, 'error');
@@ -427,39 +437,25 @@
                 return;
             }
 
-            const { status, outputPath, error } = readJobStatus(response);
+            const code = String((job && job.status) || '').toLowerCase();
 
-            if (COMPLETED_VALUES.indexOf(status) !== -1) {
-                setStatus('Status: Completed!', 'success');
-                if (outputPath) {
-                    setDetail('Subtitle saved to: ' + outputPath, 'info');
-                } else {
-                    setDetail('', 'info');
-                }
+            if (code === 'completed') {
+                setStatus('Done! Subtitles saved to: ' + (job.output_path || '(unknown location)'), 'success');
                 currentJobId = null;
                 setBusy(false);
 
-            } else if (FAILED_VALUES.indexOf(status) !== -1) {
-                setStatus('Status: Failed!', 'error');
-                setDetail(error ? ('Reason: ' + error) : 'No further details.', 'error');
+            } else if (code === 'failed') {
+                setStatus('Failed: ' + (job.error_message || 'unknown error'), 'error');
                 currentJobId = null;
                 setBusy(false);
 
-            } else if (NOSPEECH_VALUES.indexOf(status) !== -1) {
-                setStatus('No speech detected', 'warning');
-                setDetail('The audio did not contain any recognisable speech.', 'warning');
-                currentJobId = null;
-                setBusy(false);
-
-            } else if (NOTFOUND_VALUES.indexOf(status) !== -1) {
+            } else if (code === 'not_found') {
                 setStatus('Job not found (it may have finished and been cleaned up).', 'warning');
-                setDetail('', 'warning');
                 currentJobId = null;
                 setBusy(false);
 
             } else {
-                setStatus('Status: ' + prettifyStage(status), 'info');
-                setDetail('', 'info');
+                setStatus(JOB_STAGE_TEXT[code] || ('Working: ' + (code || 'queued')), 'info');
                 setTimeout(function () { pollJobStatus(jobId); }, POLL_INTERVAL_MS);
             }
         }

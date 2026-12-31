@@ -4,9 +4,12 @@ use uuid::Uuid;
 use whisper_runtime::{run_pipeline, OpenRouterConfig, PipelineOptions};
 
 use crate::config::get_config;
+use crate::db::JobDetails;
 
 const KEYRING_SERVICE: &str = "subtitles_project";
 const KEYRING_USER: &str = "openrouter_key";
+const KEYRING_UNAVAILABLE: &str =
+    "The system keyring is not available. Set the OpenRouter key in the .env file instead.";
 
 const SUPPORTED_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "avi", "mov", "flv", "wmv", "webm", "mp3", "wav", "m4a", "aac", "ogg",
@@ -82,15 +85,16 @@ pub async fn start_job(
 
         match result {
             Ok(Ok(path)) => {
-                let _ = db.update_job_status(&task_job_id, "completed");
+                let _ = db.complete_job(&task_job_id, &path.to_string_lossy());
                 println!("Job {task_job_id} completed. Output: {path:?}");
             }
             Ok(Err(error)) => {
-                let _ = db.update_job_status(&task_job_id, "failed");
-                eprintln!("Job {task_job_id} failed: {error}");
+                let message = error.to_string();
+                let _ = db.fail_job(&task_job_id, &message);
+                eprintln!("Job {task_job_id} failed: {message}");
             }
             Err(error) => {
-                let _ = db.update_job_status(&task_job_id, "failed");
+                let _ = db.fail_job(&task_job_id, "The processing task stopped unexpectedly.");
                 eprintln!("Job {task_job_id} worker failed: {error}");
             }
         }
@@ -113,9 +117,32 @@ pub async fn get_job_status(
 }
 
 #[tauri::command]
+pub async fn get_job_details(
+    state: State<'_, crate::AppState>,
+    id: String,
+) -> Result<JobDetails, String> {
+    let db = state.db.clone();
+    match db.get_job_details(&id) {
+        Ok(Some(details)) => Ok(details),
+        Ok(None) => Ok(JobDetails {
+            status: "not_found".to_string(),
+            output_path: None,
+            error_message: None,
+        }),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[tauri::command]
 pub async fn save_api_key(key: String) -> Result<(), String> {
-    let entry = Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())?;
-    entry.set_password(&key).map_err(|e| e.to_string())?;
+    let entry = Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|error| {
+        eprintln!("Keyring unavailable: {error}");
+        KEYRING_UNAVAILABLE.to_string()
+    })?;
+    entry.set_password(&key).map_err(|error| {
+        eprintln!("Could not store the key: {error}");
+        KEYRING_UNAVAILABLE.to_string()
+    })?;
     Ok(())
 }
 
