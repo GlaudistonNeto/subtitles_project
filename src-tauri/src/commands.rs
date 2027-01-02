@@ -5,6 +5,7 @@ use whisper_runtime::{run_pipeline, OpenRouterConfig, PipelineOptions};
 
 use crate::config::get_config;
 use crate::db::JobDetails;
+use tauri_plugin_updater::UpdaterExt;
 
 const KEYRING_SERVICE: &str = "subtitles_project";
 const KEYRING_USER: &str = "openrouter_key";
@@ -153,4 +154,46 @@ pub async fn get_openrouter_status() -> Result<bool, String> {
         .get_password()
         .map(|key| !key.is_empty())
         .unwrap_or(false))
+}
+
+#[derive(serde::Serialize)]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub available: bool,
+    pub version: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[tauri::command]
+pub async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
+    let current_version = app.package_info().version.to_string();
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    match updater.check().await.map_err(|e| e.to_string())? {
+        Some(update) => Ok(UpdateInfo {
+            current_version,
+            available: true,
+            version: Some(update.version.clone()),
+            notes: update.body.clone(),
+        }),
+        None => Ok(UpdateInfo {
+            current_version,
+            available: false,
+            version: None,
+            notes: None,
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+        return Err("No update is available.".to_string());
+    };
+    update
+        .download_and_install(|_chunk_length, _content_length| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    // No Windows o instalador encerra o app sozinho; no Linux é preciso reiniciar.
+    app.restart()
 }

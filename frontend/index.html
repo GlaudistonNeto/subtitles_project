@@ -103,6 +103,13 @@
                 Need an OpenRouter API key? Get one at
                 <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai</a>.
             </p>
+
+            <h2 style="margin-top: 1.5rem;">Updates</h2>
+            <div class="button-row">
+                <button id="check-update-btn" type="button">Check for Updates</button>
+                <button id="install-update-btn" type="button" style="display: none;">Install and Restart</button>
+            </div>
+            <div id="update-status" class="hint"></div>
         </div>
     </div>
 
@@ -459,6 +466,60 @@
                 setTimeout(function () { pollJobStatus(jobId); }, POLL_INTERVAL_MS);
             }
         }
+
+        /* --------------------------------------------------------------
+         * Updates (check_for_update / install_update no backend)
+         * -------------------------------------------------------------- */
+        (function setupUpdates() {
+            const checkBtn = document.getElementById('check-update-btn');
+            const installBtn = document.getElementById('install-update-btn');
+            const statusEl = document.getElementById('update-status');
+            if (!checkBtn || !installBtn || !statusEl) return;
+
+            function say(text) { statusEl.textContent = text; }
+
+            try {
+                window.__TAURI__.app.getVersion().then(function (version) {
+                    say('Current version: ' + version);
+                });
+            } catch (e) {
+                console.error(e);
+            }
+
+            checkBtn.addEventListener('click', async function () {
+                checkBtn.disabled = true;
+                installBtn.style.display = 'none';
+                say('Checking for updates...');
+                try {
+                    const info = await invoke('check_for_update');
+                    if (info.available) {
+                        say('Version ' + info.version + ' is available (you have ' + info.current_version + ').');
+                        installBtn.style.display = '';
+                    } else {
+                        say('You are up to date (version ' + info.current_version + ').');
+                    }
+                } catch (e) {
+                    console.error(e);
+                    say('Could not check for updates: ' + e);
+                } finally {
+                    checkBtn.disabled = false;
+                }
+            });
+
+            installBtn.addEventListener('click', async function () {
+                installBtn.disabled = true;
+                checkBtn.disabled = true;
+                say('Downloading and installing the update... the app will restart.');
+                try {
+                    await invoke('install_update');
+                } catch (e) {
+                    console.error(e);
+                    say('Update failed: ' + e);
+                    installBtn.disabled = false;
+                    checkBtn.disabled = false;
+                }
+            });
+        })();
 
         /* --------------------------------------------------------------
          * 7. Init

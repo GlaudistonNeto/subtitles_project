@@ -22,4 +22,5 @@ whisper-runtime = { path = "../rust/whisper-runtime", features = ["cuda"] }
 uuid = { version = "1.18.1", features = ["v4"] }
 keyring = "2.1"
 tauri-plugin-dialog = "2.9.0"
+tauri-plugin-updater = "2.14.1"
 

@@ -13,6 +13,7 @@ pub struct AppState {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             // O banco fica na pasta de dados do app (fora de `src-tauri`), para
             // o `cargo tauri dev` não reiniciar toda vez que um job grava nele.
@@ -25,6 +26,8 @@ pub fn run() {
             commands::start_job,
             commands::get_job_status,
             commands::get_job_details,
+            commands::check_for_update,
+            commands::install_update,
             commands::save_api_key,
             commands::get_openrouter_status
         ])
